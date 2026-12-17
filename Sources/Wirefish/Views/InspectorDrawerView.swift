@@ -1,0 +1,362 @@
+import SwiftUI
+import WirefishCore
+
+struct InspectorDrawerView: View {
+    @Bindable var state: AppState
+    @State private var showUnderTheHood = false
+
+    var body: some View {
+        Group {
+            if let packet = state.selectedPacket {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 14) {
+                        summaryCard(for: packet)
+                        humanFactsGrid(for: packet)
+                        storyPacketStrip(for: packet)
+                        underTheHoodSection(for: packet)
+                    }
+                    .padding(14)
+                }
+            } else {
+                ContentUnavailableView(
+                    "Pick an Activity or Packet",
+                    systemImage: "cursorarrow.click",
+                    description: Text("Click any item on the left for a plain-English explanation, conversation flow, and Wireshark details.")
+                )
+            }
+        }
+        .background(Color(nsColor: .windowBackgroundColor))
+    }
+
+    @ViewBuilder
+    private func summaryCard(for packet: PacketSummary) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Label(packet.severity.badgeLabel, systemImage: packet.severity.symbolName)
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(packet.severity.color)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3)
+                    .background(packet.severity.color.opacity(0.12), in: Capsule())
+
+                Text("Packet #\(packet.number)")
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(.secondary)
+
+                Spacer()
+
+                ExplainButton(
+                    makeExplanation: { state.explain(packet: packet) },
+                    onApplyFilter: { state.applySuggestedFilter($0) }
+                )
+            }
+
+            Text(packet.humanSummary)
+                .font(.title3.weight(.semibold))
+                .fixedSize(horizontal: false, vertical: true)
+
+            // Visual direction bar
+            HStack(spacing: 8) {
+                EndpointPill(label: packet.resolvedSource, subtitle: packet.sourcePort.map { ":\($0)" })
+                Image(systemName: "arrow.right")
+                    .font(.caption.weight(.bold))
+                    .foregroundStyle(.secondary)
+                EndpointPill(label: packet.resolvedDestination, subtitle: packet.destinationPort.map { ":\($0)" })
+            }
+
+            if let detail = state.selectedPacketDetail, !detail.followOptions.isEmpty {
+                HStack(spacing: 8) {
+                    ForEach(detail.followOptions.prefix(2)) { opt in
+                        Button {
+                            state.openFollowStream(opt)
+                        } label: {
+                            Label("Read \(opt.protocolName) Conversation", systemImage: "bubble.left.and.bubble.right")
+                                .font(.caption.weight(.semibold))
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.small)
+                    }
+                }
+                .padding(.top, 2)
+            }
+        }
+        .padding(14)
+        .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 12))
+    }
+
+    @ViewBuilder
+    private func humanFactsGrid(for packet: PacketSummary) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Quick Facts")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.secondary)
+                .textCase(.uppercase)
+
+            FactRow(
+                title: "Protocol",
+                value: packet.protocolName,
+                explain: { state.explain(packet: packet) },
+                onApplyFilter: { state.applySuggestedFilter($0) }
+            )
+
+            if let servicePort = relevantServicePort(for: packet) {
+                FactRow(
+                    title: "Service Port",
+                    value: "Port \(servicePort)",
+                    explain: { state.explain(port: servicePort) },
+                    onApplyFilter: { state.applySuggestedFilter($0) }
+                )
+            }
+
+            if let sni = packet.tlsSNI {
+                FactRow(
+                    title: "Website (SNI)",
+                    value: sni,
+                    explain: { state.explain(packet: packet) },
+                    onApplyFilter: { state.applySuggestedFilter($0) }
+                )
+            }
+
+            if let query = packet.dnsQuery {
+                FactRow(
+                    title: "Domain Lookup",
+                    value: query,
+                    explain: { state.explain(packet: packet) },
+                    onApplyFilter: { state.applySuggestedFilter($0) }
+                )
+            }
+
+            if let flags = packet.tcpFlags, !flags.isEmpty {
+                FactRow(
+                    title: "TCP Flags",
+                    value: flags,
+                    explain: { state.explain(packet: packet) },
+                    onApplyFilter: { state.applySuggestedFilter($0) }
+                )
+            }
+
+            HStack {
+                Text("Size & Timing")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                Spacer()
+                Text("\(packet.length) bytes · \(String(format: "%.3fs", packet.timeRelative))")
+                    .font(.callout.monospacedDigit())
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 7)
+            .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 8))
+        }
+    }
+
+    @ViewBuilder
+    private func storyPacketStrip(for packet: PacketSummary) -> some View {
+        if let story = state.selectedStory, story.packetNumbers.count > 1 {
+            VStack(alignment: .leading, spacing: 6) {
+                Text("Packets in This Activity (\(story.packetNumbers.count))")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                    .textCase(.uppercase)
+
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 6) {
+                        ForEach(story.packetNumbers, id: \.self) { num in
+                            if let pkt = state.packets.first(where: { $0.number == num }) {
+                                let isCurrent = pkt.number == packet.number
+                                Button {
+                                    state.selectPacket(pkt, preserveStorySelection: true)
+                                } label: {
+                                    HStack(spacing: 4) {
+                                        Circle()
+                                            .fill(pkt.severity.color)
+                                            .frame(width: 6, height: 6)
+                                        Text("#\(pkt.number) \(pkt.protocolName)")
+                                            .font(.caption2.weight(.medium))
+                                    }
+                                    .padding(.horizontal, 8)
+                                    .padding(.vertical, 4)
+                                    .background(
+                                        isCurrent ? Color.accentColor.opacity(0.2) : Color(nsColor: .controlBackgroundColor),
+                                        in: Capsule()
+                                    )
+                                    .overlay(
+                                        Capsule()
+                                            .stroke(isCurrent ? Color.accentColor : Color.secondary.opacity(0.2), lineWidth: 1)
+                                    )
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func underTheHoodSection(for packet: PacketSummary) -> some View {
+        DisclosureGroup("Under the Hood · Wireshark Protocol Tree & Hex", isExpanded: $showUnderTheHood) {
+            VStack(alignment: .leading, spacing: 10) {
+                if state.isLoadingDetail {
+                    ProgressView("Dissecting packet with sharkd…")
+                        .controlSize(.small)
+                        .padding(.vertical, 8)
+                } else if let detail = state.selectedPacketDetail {
+                    VStack(alignment: .leading, spacing: 2) {
+                        ForEach(detail.tree) { node in
+                            ProtocolNodeRow(
+                                node: node,
+                                depth: 0,
+                                selectedByteRange: $state.selectedByteRange,
+                                explainNode: { state.explain(treeNode: $0, in: packet) },
+                                onApplyFilter: { state.applySuggestedFilter($0) }
+                            )
+                        }
+                    }
+                    .padding(8)
+                    .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 8))
+
+                    if let bytes = detail.rawBytes, !bytes.isEmpty {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("Raw Packet Bytes (\(bytes.count) bytes)")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(.secondary)
+                            ScrollView(.horizontal, showsIndicators: true) {
+                                Text(HexFormatter.format(bytes, highlightRange: state.selectedByteRange))
+                                    .textSelection(.enabled)
+                                    .padding(8)
+                            }
+                            .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 8))
+                        }
+                    }
+                } else {
+                    Text("Wireshark `sharkd` detail is unavailable for this packet.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .padding(.top, 8)
+        }
+        .font(.callout.weight(.semibold))
+    }
+
+    private func relevantServicePort(for packet: PacketSummary) -> Int? {
+        if let dst = packet.destinationPort, dst < 49152 { return dst }
+        if let src = packet.sourcePort, src < 49152 { return src }
+        return packet.destinationPort ?? packet.sourcePort
+    }
+}
+
+private struct EndpointPill: View {
+    let label: String
+    let subtitle: String?
+
+    var body: some View {
+        HStack(spacing: 2) {
+            Text(label)
+                .font(.caption.weight(.medium))
+                .lineLimit(1)
+            if let subtitle {
+                Text(subtitle)
+                    .font(.caption2.monospacedDigit())
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 4)
+        .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 6))
+    }
+}
+
+private struct FactRow: View {
+    let title: String
+    let value: String
+    let explain: () -> ExplanationResult
+    let onApplyFilter: (String) -> Void
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Text(title)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            Spacer()
+            Text(value)
+                .font(.callout.weight(.medium))
+                .lineLimit(1)
+            ExplainButton(
+                makeExplanation: explain,
+                onApplyFilter: onApplyFilter,
+                compact: true
+            )
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 7)
+        .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 8))
+    }
+}
+
+private struct ProtocolNodeRow: View {
+    let node: ProtocolTreeNode
+    let depth: Int
+    @Binding var selectedByteRange: Range<Int>?
+    let explainNode: (ProtocolTreeNode) -> ExplanationResult
+    let onApplyFilter: (String) -> Void
+
+    @State private var isExpanded: Bool = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            HStack(spacing: 6) {
+                if !node.children.isEmpty {
+                    Button {
+                        isExpanded.toggle()
+                    } label: {
+                        Image(systemName: isExpanded ? "chevron.down" : "chevron.right")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                            .frame(width: 12)
+                    }
+                    .buttonStyle(.plain)
+                } else {
+                    Spacer().frame(width: 12)
+                }
+
+                Text(node.label)
+                    .font(.system(.caption, design: .monospaced))
+                    .foregroundStyle(node.nodeType == "proto" ? .primary : .secondary)
+                    .fontWeight(node.nodeType == "proto" ? .semibold : .regular)
+                    .lineLimit(2)
+                    .onTapGesture {
+                        if let range = node.byteRange {
+                            selectedByteRange = range
+                        }
+                        if !node.children.isEmpty {
+                            isExpanded.toggle()
+                        }
+                    }
+
+                Spacer()
+
+                ExplainButton(
+                    makeExplanation: { explainNode(node) },
+                    onApplyFilter: onApplyFilter,
+                    compact: true
+                )
+            }
+            .padding(.leading, CGFloat(depth) * 14)
+            .padding(.vertical, 2)
+
+            if isExpanded {
+                ForEach(node.children) { child in
+                    ProtocolNodeRow(
+                        node: child,
+                        depth: depth + 1,
+                        selectedByteRange: $selectedByteRange,
+                        explainNode: explainNode,
+                        onApplyFilter: onApplyFilter
+                    )
+                }
+            }
+        }
+    }
+}

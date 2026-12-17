@@ -1,0 +1,189 @@
+import SwiftUI
+import WirefishCore
+
+struct StartView: View {
+    @Bindable var state: AppState
+
+    var body: some View {
+        ScrollView {
+            VStack(spacing: 24) {
+                // Hero header
+                VStack(spacing: 8) {
+                    Image(systemName: "waveform.path.ecg.rectangle")
+                        .font(.system(size: 46))
+                        .foregroundStyle(.tint)
+
+                    Text("Wirefish")
+                        .font(.largeTitle.bold())
+
+                    Text("Friendly network packet inspection powered by your local Wireshark.")
+                        .font(.title3)
+                        .foregroundStyle(.secondary)
+
+                    if let version = state.binaries.version {
+                        Label("Wireshark \(version) detected", systemImage: "checkmark.seal.fill")
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(.green)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 4)
+                            .background(Color.green.opacity(0.12), in: Capsule())
+                            .padding(.top, 2)
+                    } else {
+                        Button {
+                            state.showSetupSheet = true
+                        } label: {
+                            Label("Wireshark CLI tools not found — View Setup", systemImage: "exclamationmark.triangle.fill")
+                                .font(.caption.weight(.medium))
+                        }
+                        .buttonStyle(.bordered)
+                        .tint(.orange)
+                    }
+                }
+                .padding(.top, 20)
+
+                // Permission notice (non-blocking)
+                if !state.binaries.hasCapturePermission {
+                    HStack(spacing: 12) {
+                        Image(systemName: "lock.shield")
+                            .font(.title2)
+                            .foregroundStyle(.orange)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Live Wi-Fi capture needs macOS BPF permissions")
+                                .font(.headline)
+                            Text("You can explore the Interactive Demo or open any `.pcap` file right now, or enable live capture in one step.")
+                                .font(.callout)
+                                .foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        Button("Setup Live Capture…") {
+                            state.showSetupSheet = true
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.small)
+                    }
+                    .padding(14)
+                    .background(Color.orange.opacity(0.10), in: RoundedRectangle(cornerRadius: 12))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 12)
+                            .stroke(Color.orange.opacity(0.28), lineWidth: 1)
+                    )
+                }
+
+                // Quick actions
+                HStack(spacing: 14) {
+                    Button {
+                        Task { await state.startLiveCapture() }
+                    } label: {
+                        Label("Start Watching My Network", systemImage: "record.circle")
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 8)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.large)
+                    .disabled(!state.binaries.isLiveCaptureReady || state.selectedInterface == nil)
+
+                    Button {
+                        Task { await state.loadInteractiveDemo() }
+                    } label: {
+                        Label("Try Interactive Demo", systemImage: "sparkles")
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 8)
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.large)
+
+                    Button {
+                        state.presentOpenFilePanel()
+                    } label: {
+                        Label("Open .pcap / .pcapng…", systemImage: "folder")
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 8)
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.large)
+                }
+
+                // Interface picker
+                VStack(alignment: .leading, spacing: 12) {
+                    HStack {
+                        Text("Choose a Network Connection")
+                            .font(.headline)
+                        Spacer()
+                        Toggle("Show system interfaces", isOn: $state.showAllInterfaces)
+                            .toggleStyle(.switch)
+                            .controlSize(.small)
+                    }
+
+                    if state.displayedInterfaces.isEmpty {
+                        Text("No common network interfaces detected.")
+                            .foregroundStyle(.secondary)
+                            .padding(.vertical, 12)
+                    } else {
+                        LazyVGrid(columns: [GridItem(.adaptive(minimum: 230), spacing: 12)], spacing: 12) {
+                            ForEach(state.displayedInterfaces) { iface in
+                                InterfaceCard(
+                                    interface: iface,
+                                    isSelected: state.selectedInterface?.id == iface.id
+                                ) {
+                                    state.selectedInterfaceID = iface.id
+                                }
+                            }
+                        }
+                    }
+                }
+                .padding(16)
+                .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 14))
+            }
+            .padding(28)
+            .frame(maxWidth: 860)
+            .frame(maxWidth: .infinity)
+        }
+    }
+}
+
+private struct InterfaceCard: View {
+    let interface: NetworkInterface
+    let isSelected: Bool
+    let onSelect: () -> Void
+
+    var body: some View {
+        Button(action: onSelect) {
+            HStack(spacing: 12) {
+                Image(systemName: interface.symbolName)
+                    .font(.title2)
+                    .foregroundStyle(isSelected ? Color.accentColor : Color.secondary)
+                    .frame(width: 28)
+
+                VStack(alignment: .leading, spacing: 3) {
+                    HStack(spacing: 6) {
+                        Text(interface.displayName)
+                            .font(.headline)
+                            .lineLimit(1)
+                        if interface.isDefault {
+                            Text("Active")
+                                .font(.caption2.weight(.semibold))
+                                .foregroundStyle(.green)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 2)
+                                .background(Color.green.opacity(0.14), in: Capsule())
+                        }
+                    }
+                    Text(interface.ipAddress.map { "\(interface.deviceName) · \($0)" } ?? interface.deviceName)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                Spacer()
+            }
+            .padding(12)
+            .background(
+                RoundedRectangle(cornerRadius: 10)
+                    .fill(isSelected ? Color.accentColor.opacity(0.12) : Color(nsColor: .textBackgroundColor))
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 10)
+                    .stroke(isSelected ? Color.accentColor : Color.secondary.opacity(0.2), lineWidth: isSelected ? 1.5 : 1)
+            )
+        }
+        .buttonStyle(.plain)
+    }
+}

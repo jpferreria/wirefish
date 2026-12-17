@@ -1,0 +1,257 @@
+import Foundation
+
+/// Discovers locally installed Wireshark CLI binaries and macOS network interfaces.
+public enum WiresharkToolchain {
+    private static let candidateDirs = [
+        "/opt/homebrew/bin",
+        "/usr/local/bin",
+        "/Applications/Wireshark.app/Contents/MacOS"
+    ]
+
+    public static func detect() -> WiresharkBinaries {
+        let dumpcap = findBinary(named: "dumpcap")
+        let tshark = findBinary(named: "tshark")
+        let sharkd = findBinary(named: "sharkd")
+
+        let version = (tshark ?? sharkd ?? dumpcap).flatMap { readVersion(binaryURL: $0) }
+        let hasPermission = FileManager.default.isReadableFile(atPath: "/dev/bpf0")
+        let hasChmodBPF = FileManager.default.fileExists(atPath: "/Library/Application Support/Wireshark/ChmodBPF")
+
+        return WiresharkBinaries(
+            dumpcapURL: dumpcap,
+            tsharkURL: tshark,
+            sharkdURL: sharkd,
+            version: version,
+            hasCapturePermission: hasPermission,
+            hasChmodBPFInstalled: hasChmodBPF
+        )
+    }
+
+    public static func findBinary(named name: String) -> URL? {
+        let fm = FileManager.default
+        var dirs = candidateDirs
+        if let pathEnv = ProcessInfo.processInfo.environment["PATH"] {
+            dirs.append(contentsOf: pathEnv.split(separator: ":").map(String.init))
+        }
+
+        var seen = Set<String>()
+        for dir in dirs where seen.insert(dir).inserted {
+            let candidate = URL(fileURLWithPath: dir).appendingPathComponent(name)
+            if fm.isExecutableFile(atPath: candidate.path) {
+                return candidate
+            }
+        }
+        return nil
+    }
+
+    public static func listInterfaces(binaries: WiresharkBinaries) -> [NetworkInterface] {
+        let hardwarePorts = fetchHardwarePorts()
+        let defaultDevice = fetchDefaultRouteInterface()
+        let ipByDevice = fetchIPv4Addresses()
+
+        if let dumpcapURL = binaries.dumpcapURL,
+           let output = runSync(executable: dumpcapURL, arguments: ["-D"]),
+           !output.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            let parsed = parseDumpcapInterfaces(
+                output,
+                hardwarePorts: hardwarePorts,
+                defaultDevice: defaultDevice,
+                ipByDevice: ipByDevice
+            )
+            if !parsed.isEmpty {
+                return parsed.sorted(by: interfaceSort)
+            }
+        }
+
+        // Fallback using hardware ports if dumpcap -D cannot enumerate
+        var fallback: [NetworkInterface] = []
+        for (idx, entry) in hardwarePorts.enumerated() {
+            let device = entry.key
+            let label = entry.value
+            fallback.append(
+                NetworkInterface(
+                    index: idx + 1,
+                    deviceName: device,
+                    displayName: friendlyName(for: device, dumpcapNote: nil, hardwareLabel: label),
+                    hardwareLabel: label,
+                    ipAddress: ipByDevice[device],
+                    isDefault: device == defaultDevice,
+                    isCommon: isCommonInterface(device: device, hardwareLabel: label, ipAddress: ipByDevice[device])
+                )
+            )
+        }
+        return fallback.sorted(by: interfaceSort)
+    }
+
+    static func parseDumpcapInterfaces(
+        _ output: String,
+        hardwarePorts: [String: String],
+        defaultDevice: String?,
+        ipByDevice: [String: String]
+    ) -> [NetworkInterface] {
+        var results: [NetworkInterface] = []
+        for rawLine in output.split(whereSeparator: \.isNewline) {
+            let line = rawLine.trimmingCharacters(in: .whitespaces)
+            guard let dotRange = line.range(of: ". "),
+                  let index = Int(line[..<dotRange.lowerBound]) else {
+                continue
+            }
+            let remainder = String(line[dotRange.upperBound...])
+            let deviceName: String
+            let note: String?
+            if let parenRange = remainder.range(of: " ("),
+               remainder.hasSuffix(")") {
+                deviceName = String(remainder[..<parenRange.lowerBound])
+                let innerStart = parenRange.upperBound
+                let innerEnd = remainder.index(before: remainder.endIndex)
+                note = String(remainder[innerStart..<innerEnd])
+            } else if let spaceIdx = remainder.firstIndex(of: " ") {
+                deviceName = String(remainder[..<spaceIdx])
+                note = String(remainder[remainder.index(after: spaceIdx)...])
+            } else {
+                deviceName = remainder
+                note = nil
+            }
+
+            let hwLabel = hardwarePorts[deviceName]
+            let ip = ipByDevice[deviceName]
+            let display = friendlyName(for: deviceName, dumpcapNote: note, hardwareLabel: hwLabel)
+            let isCommon = isCommonInterface(device: deviceName, hardwareLabel: hwLabel ?? note, ipAddress: ip)
+
+            results.append(
+                NetworkInterface(
+                    index: index,
+                    deviceName: deviceName,
+                    displayName: display,
+                    hardwareLabel: hwLabel ?? note,
+                    ipAddress: ip,
+                    isDefault: deviceName == defaultDevice,
+                    isCommon: isCommon
+                )
+            )
+        }
+        return results
+    }
+
+    private static func interfaceSort(_ lhs: NetworkInterface, _ rhs: NetworkInterface) -> Bool {
+        if lhs.isDefault != rhs.isDefault { return lhs.isDefault }
+        if lhs.isCommon != rhs.isCommon { return lhs.isCommon }
+        if (lhs.ipAddress != nil) != (rhs.ipAddress != nil) { return lhs.ipAddress != nil }
+        return lhs.index < rhs.index
+    }
+
+    private static func friendlyName(for device: String, dumpcapNote: String?, hardwareLabel: String?) -> String {
+        if let hw = hardwareLabel, !hw.isEmpty {
+            return hw
+        }
+        if let note = dumpcapNote, !note.isEmpty {
+            return note
+        }
+        if device == "lo0" {
+            return "Loopback (This Mac)"
+        }
+        if device.hasPrefix("utun") {
+            return "VPN / Tunnel (\(device))"
+        }
+        return device
+    }
+
+    private static func isCommonInterface(device: String, hardwareLabel: String?, ipAddress: String?) -> Bool {
+        if device == "lo0" { return true }
+        if device.hasPrefix("en"), let label = hardwareLabel?.lowercased() {
+            if label.contains("wi-fi") || label.contains("ethernet") || label.contains("usb") {
+                return true
+            }
+        }
+        if device == "en0" { return true }
+        if device.hasPrefix("utun"), ipAddress != nil { return true }
+        return false
+    }
+
+    private static func readVersion(binaryURL: URL) -> String? {
+        guard let output = runSync(executable: binaryURL, arguments: ["-v"]) else { return nil }
+        let firstLine = output.split(whereSeparator: \.isNewline).first.map(String.init) ?? ""
+        if let range = firstLine.range(of: #"\d+\.\d+\.\d+"#, options: .regularExpression) {
+            return String(firstLine[range])
+        }
+        return firstLine.isEmpty ? nil : firstLine
+    }
+
+    private static func fetchHardwarePorts() -> [String: String] {
+        let url = URL(fileURLWithPath: "/usr/sbin/networksetup")
+        guard let output = runSync(executable: url, arguments: ["-listallhardwareports"]) else {
+            return [:]
+        }
+        var map: [String: String] = [:]
+        var currentPort: String?
+        for rawLine in output.split(whereSeparator: \.isNewline) {
+            let line = rawLine.trimmingCharacters(in: .whitespaces)
+            if line.hasPrefix("Hardware Port: ") {
+                currentPort = String(line.dropFirst("Hardware Port: ".count))
+            } else if line.hasPrefix("Device: "), let port = currentPort {
+                let device = String(line.dropFirst("Device: ".count))
+                map[device] = port
+                currentPort = nil
+            }
+        }
+        return map
+    }
+
+    private static func fetchDefaultRouteInterface() -> String? {
+        let url = URL(fileURLWithPath: "/sbin/route")
+        guard let output = runSync(executable: url, arguments: ["-n", "get", "default"]) else {
+            return nil
+        }
+        for rawLine in output.split(whereSeparator: \.isNewline) {
+            let line = rawLine.trimmingCharacters(in: .whitespaces)
+            if line.hasPrefix("interface:") {
+                return line.dropFirst("interface:".count).trimmingCharacters(in: .whitespaces)
+            }
+        }
+        return nil
+    }
+
+    private static func fetchIPv4Addresses() -> [String: String] {
+        let url = URL(fileURLWithPath: "/sbin/ifconfig")
+        guard let output = runSync(executable: url, arguments: ["-a"]) else {
+            return [:]
+        }
+        var map: [String: String] = [:]
+        var currentDevice: String?
+        for rawLine in output.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline) {
+            if !rawLine.hasPrefix("\t") && !rawLine.hasPrefix(" "),
+               let colon = rawLine.firstIndex(of: ":") {
+                currentDevice = String(rawLine[..<colon])
+            } else if let dev = currentDevice {
+                let trimmed = rawLine.trimmingCharacters(in: .whitespaces)
+                if trimmed.hasPrefix("inet ") {
+                    let parts = trimmed.split(separator: " ")
+                    if parts.count >= 2, map[dev] == nil {
+                        map[dev] = String(parts[1])
+                    }
+                }
+            }
+        }
+        return map
+    }
+
+    static func runSync(executable: URL, arguments: [String]) -> String? {
+        let process = Process()
+        process.executableURL = executable
+        process.arguments = arguments
+
+        let stdout = Pipe()
+        let stderr = Pipe()
+        process.standardOutput = stdout
+        process.standardError = stderr
+
+        do {
+            try process.run()
+            let data = stdout.fileHandleForReading.readDataToEndOfFile()
+            process.waitUntilExit()
+            return String(data: data, encoding: .utf8)
+        } catch {
+            return nil
+        }
+    }
+}

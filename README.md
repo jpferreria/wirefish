@@ -1,0 +1,62 @@
+# Wirefish
+
+**Wireshark for Dummies** — a native macOS SwiftUI app that wraps your locally installed Wireshark (`dumpcap`, `tshark`, and `sharkd`) with a friendly UI, **Activity Stories**, and an instant **Offline Explain Balloon (`?`)**.
+
+![Wirefish native macOS UI showing live capture, Activity Stories, Explain Balloon, and Wireshark Protocol Tree](docs/screenshot.jpg)
+
+## Key Features
+
+- **Zero Bundling**: Uses your existing Homebrew / Wireshark.app binaries (`dumpcap`, `tshark`, `sharkd`).
+- **Instant Offline Explain Balloon (`?`)**: Click `?` on any Activity Story, packet row, service port, or raw Wireshark protocol field to get:
+  1. A plain-English **TL;DR** + Health Badge
+  2. Context-aware details & beginner analogy
+  3. An expandable **"Learn the Wireshark term"** disclosure + one-click filter
+- **Activity Stories + Packet List**: Automatically resolves IPs using captured DNS/TLS SNI/HTTP headers and groups noisy packets into readable conversations.
+- **Interactive Demo Capture**: Built-in `.pcap` generator lets you explore ARP, DNS, HTTPS/TLS 1.3, unencrypted HTTP, `NXDOMAIN`, TCP Retransmissions, TCP `RST`, and Ping with zero root privileges.
+- **Under the Hood**: Full `sharkd` JSON-RPC 2.0 protocol tree, hex byte highlighting, TCP/HTTP stream reconstruction ("Read Conversation"), and validated Wireshark display filters.
+
+## Requirements
+
+- macOS 14+ (Apple Silicon / Intel) with Swift 6 (`swift` CLI or Xcode)
+- Local Wireshark CLI tools (`dumpcap`, `tshark`, `sharkd`) installed via Homebrew or Wireshark.app:
+  ```bash
+  brew install wireshark
+  ```
+
+## Running & Testing
+
+```bash
+# If using Apple Command Line Tools without full Xcode (macOS 26.5 SDK avoids SwiftUIMacros):
+export SDKROOT=/Library/Developer/CommandLineTools/SDKs/MacOSX26.5.sdk
+
+# Run unit & live Wireshark integration tests
+swift test -Xswiftc -load-plugin-library -Xswiftc /Library/Developer/CommandLineTools/usr/lib/swift/host/plugins/testing/libTestingMacros.dylib
+
+# Launch the native macOS app
+swift run Wirefish
+
+# Build standalone dist/Wirefish.app bundle (auto-selects MacOSX26.5.sdk when Xcode is absent)
+chmod +x scripts/build-app.sh
+./scripts/build-app.sh
+open dist/Wirefish.app
+```
+
+## Enabling Live Wi-Fi / Ethernet Capture on macOS
+
+If `/dev/bpf0` is restricted to `root:wheel`, Wirefish can still open `.pcap`/`.pcapng` files and run the Interactive Demo immediately. To enable live interface capture without running Wirefish as root:
+
+```bash
+# If Wireshark's ChmodBPF is already installed, apply immediately:
+sudo "/Library/Application Support/Wireshark/ChmodBPF/ChmodBPF"
+
+# And register the LaunchDaemon so permissions persist across reboots:
+sudo launchctl bootstrap system /Library/LaunchDaemons/org.wireshark.ChmodBPF.plist
+
+# Or install ChmodBPF via Homebrew if not present:
+brew install --cask wireshark-chmodbpf
+```
+
+## Architecture
+
+- `WirefishCore`: Cross-platform-ready core library containing `WiresharkToolchain`, `SharkdClient` (JSON-RPC 2.0 over `sharkd -`), `TsharkFieldExtractor`, `LiveCaptureManager` (`dumpcap` -> temp `.pcapng` + `tshark` stream), `FlowGrouper`, `OfflineExplanationEngine` (`knowledge_base.json`), and `DemoPcapGenerator`.
+- `Wirefish`: Native macOS SwiftUI application (`AppState`, `StartView`, `ActivityStoriesView`, `PacketListView`, `InspectorDrawerView`, `ExplainBalloonView`, `FollowStreamSheet`, `SetupSheetView`).

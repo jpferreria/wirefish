@@ -1,0 +1,394 @@
+{
+  "protocols": {
+    "TCP": {
+      "title": "TCP (Transmission Control Protocol)",
+      "tldr": "A reliable phone call between two computers that makes sure every byte arrives in order.",
+      "details": "Before sending data, TCP performs a 3-step handshake (SYN, SYN-ACK, ACK). If a packet gets lost on Wi-Fi, TCP detects the gap and sends it again.",
+      "analogy": "Like registered mail with delivery receipts — if a page goes missing, the sender mails a replacement.",
+      "suggestedFilter": "tcp"
+    },
+    "UDP": {
+      "title": "UDP (User Datagram Protocol)",
+      "tldr": "A fast, lightweight way to send messages without waiting for delivery receipts.",
+      "details": "Used when speed matters more than retrying lost packets, such as DNS lookups, video calls, gaming, and QUIC web traffic.",
+      "analogy": "Like tossing postcards into a mailbox — super fast, with no signature required at the door.",
+      "suggestedFilter": "udp"
+    },
+    "DNS": {
+      "title": "DNS (Domain Name System)",
+      "tldr": "The internet's phonebook — turns human names like github.com into numeric IP addresses.",
+      "details": "Before your browser can connect to a website, your Mac asks a DNS server for the website's IP address.",
+      "analogy": "Looking up 'Mom' in your contacts to find the actual phone number before dialing.",
+      "suggestedFilter": "dns"
+    },
+    "MDNS": {
+      "title": "mDNS (Multicast DNS / Bonjour)",
+      "tldr": "How Apple devices, printers, and smart speakers find each other on your home Wi-Fi.",
+      "details": "Devices announce `.local` names on the local network without needing an internet DNS server.",
+      "analogy": "Shouting 'Hey, is there a printer in the room?' so nearby devices can wave back.",
+      "suggestedFilter": "mdns"
+    },
+    "TLS": {
+      "title": "TLS (Transport Layer Security)",
+      "tldr": "The padlock encryption that keeps your passwords, cookies, and web pages private.",
+      "details": "TLS wraps normal web traffic inside an encrypted tunnel so nobody on your Wi-Fi or ISP can read what you send.",
+      "analogy": "Putting your letter inside a locked steel briefcase before handing it to the courier.",
+      "suggestedFilter": "tls"
+    },
+    "TLSV1.2": {
+      "title": "TLS 1.2 (Encrypted Connection)",
+      "tldr": "A widely used encrypted tunnel protecting web and app traffic.",
+      "details": "Slightly older than TLS 1.3, so the initial handshake takes one extra round trip, but data inside remains encrypted.",
+      "analogy": "A sturdy locked safe — takes two turns of the key before you start passing notes.",
+      "suggestedFilter": "tls"
+    },
+    "TLSV1.3": {
+      "title": "TLS 1.3 (Modern Encrypted Connection)",
+      "tldr": "The newest, fastest, and strongest web encryption standard.",
+      "details": "Sets up encryption in a single round trip and encrypts almost the entire handshake.",
+      "analogy": "A modern biometric vault that locks instantly.",
+      "suggestedFilter": "tls"
+    },
+    "HTTP": {
+      "title": "HTTP (Unencrypted Web Traffic)",
+      "tldr": "Plaintext web traffic — anyone on the same network could read URLs, headers, or forms.",
+      "details": "Unlike HTTPS, plain HTTP sends requests and responses without encryption. Safe on private local test servers, risky on public Wi-Fi.",
+      "analogy": "Writing your message on the back of a postcard instead of sealing it in an envelope.",
+      "suggestedFilter": "http"
+    },
+    "HTTP2": {
+      "title": "HTTP/2 (Modern Web Protocol)",
+      "tldr": "A faster version of HTTP that loads many images and scripts at once over one connection.",
+      "details": "Usually runs encrypted inside TLS (HTTPS) so browsers can fetch page assets in parallel.",
+      "analogy": "A multi-lane expressway replacing a single-lane road.",
+      "suggestedFilter": "http2"
+    },
+    "QUIC": {
+      "title": "QUIC (HTTP/3 Transport)",
+      "tldr": "Google-pioneered fast encrypted transport over UDP used by modern websites and YouTube.",
+      "details": "Combines connection setup and TLS 1.3 encryption into one step and handles Wi-Fi-to-cellular switches smoothly.",
+      "analogy": "A courier on a motorcycle who skips traffic lights.",
+      "suggestedFilter": "quic"
+    },
+    "ARP": {
+      "title": "ARP (Address Resolution Protocol)",
+      "tldr": "Finds out which physical device on your Wi-Fi owns a local IP address like 192.168.1.1.",
+      "details": "ARP only operates inside your local network (between your Mac, router, and neighbors) to map IP addresses to hardware MAC addresses.",
+      "analogy": "Asking 'Who at this table is Alex?' so you know which chair to hand the note to.",
+      "suggestedFilter": "arp"
+    },
+    "ICMP": {
+      "title": "ICMP (Ping & Network Health Signals)",
+      "tldr": "Diagnostic messages like Ping (`Echo Request`) and error notices like `Destination Unreachable`.",
+      "details": "Used by tools like `ping` and `traceroute` to check whether another computer is alive and how fast it responds.",
+      "analogy": "Yelling 'Marco!' across a canyon and timing how fast 'Polo!' comes back.",
+      "suggestedFilter": "icmp"
+    },
+    "ICMPV6": {
+      "title": "ICMPv6 (IPv6 Health & Neighbor Discovery)",
+      "tldr": "Handles Ping and local device discovery on modern IPv6 networks.",
+      "details": "Combines what Ping and ARP do for IPv4 into a single IPv6 helper protocol.",
+      "analogy": "The IPv6 Swiss Army knife for network introductions and health checks.",
+      "suggestedFilter": "icmpv6"
+    },
+    "DHCP": {
+      "title": "DHCP (Automatic Network Setup)",
+      "tldr": "Automatically gives your Mac an IP address, router gateway, and DNS server when you join Wi-Fi.",
+      "details": "Without DHCP, you'd have to type IP numbers by hand every time you walked into a coffee shop.",
+      "analogy": "Checking into a hotel and being handed a room number and Wi-Fi card at the front desk.",
+      "suggestedFilter": "dhcp"
+    },
+    "SSDP": {
+      "title": "SSDP (Smart Device Discovery)",
+      "tldr": "How smart TVs, Chromecast, Sonos, and routers advertise themselves on your LAN.",
+      "details": "Sends periodic local announcements so apps can show a 'Cast to Living Room TV' button.",
+      "analogy": "A shopkeeper ringing a bell to let passersby know they're open.",
+      "suggestedFilter": "ssdp"
+    },
+    "SSH": {
+      "title": "SSH (Secure Shell)",
+      "tldr": "An encrypted remote terminal or file transfer session to another computer or server.",
+      "details": "Developers and admins use SSH on port 22 to run commands safely on remote machines.",
+      "analogy": "An armored remote-control cable directly into another computer's command line.",
+      "suggestedFilter": "ssh"
+    },
+    "NTP": {
+      "title": "NTP (Network Time Protocol)",
+      "tldr": "Keeps your Mac's clock synchronized to atomic-clock accuracy.",
+      "details": "Accurate clocks are essential for TLS security certificates and logging.",
+      "analogy": "Checking your wristwatch against the town hall clock.",
+      "suggestedFilter": "ntp"
+    },
+    "SMB2": {
+      "title": "SMB2/3 (File Sharing)",
+      "tldr": "Windows and macOS local network file sharing (like connecting to a NAS or shared folder).",
+      "details": "Moves Finder shared-folder listings and files across your local network.",
+      "analogy": "Reaching into a shared office filing cabinet down the hall.",
+      "suggestedFilter": "smb2"
+    },
+    "IGMP": {
+      "title": "IGMP (Multicast Group Membership)",
+      "tldr": "Tells your router which local multicast streams (like IPTV or discovery) your Mac wants to hear.",
+      "details": "Prevents your router from flooding every device with group broadcasts you didn't subscribe to.",
+      "analogy": "Raising your hand to join a specific radio channel.",
+      "suggestedFilter": "igmp"
+    },
+    "EAPOL": {
+      "title": "EAPOL (Wi-Fi Authentication)",
+      "tldr": "The secret handshake your Mac performs with your router to verify the Wi-Fi password.",
+      "details": "Exchanges WPA2/WPA3 keys when connecting or roaming between Wi-Fi access points.",
+      "analogy": "Showing your membership badge at the door before entering.",
+      "suggestedFilter": "eapol"
+    }
+  },
+  "fields": {
+    "frame": {
+      "title": "Frame Wrapper (Wire Metadata)",
+      "tldr": "Information recorded by Wireshark when it captured this packet, not sent over the network.",
+      "details": "Includes the exact arrival timestamp, packet number, and how many bytes crossed your Wi-Fi or Ethernet card.",
+      "analogy": "The postmark and timestamp stamped by the mailroom when a letter arrived."
+    },
+    "frame.len": {
+      "title": "Packet Size (Frame Length)",
+      "tldr": "Total number of bytes in this packet on the wire.",
+      "details": "Most standard Ethernet/Wi-Fi packets max out around 1,500 bytes. Small packets (~54–74 bytes) are usually acknowledgments or handshakes; large ones (~1,400+ bytes) carry real files or web pages.",
+      "analogy": "The weight of the envelope — a postcard vs. a thick catalog."
+    },
+    "eth": {
+      "title": "Ethernet Header (Layer 2)",
+      "tldr": "The hardware-to-hardware envelope that moves the packet one hop (e.g., Mac to Router).",
+      "details": "Contains the 6-byte MAC hardware addresses of the sender and next hop on your local Wi-Fi or cable.",
+      "analogy": "The local courier label saying 'From Jerry's MacBook to Home Router'."
+    },
+    "eth.src": {
+      "title": "Sender Hardware Address (Source MAC)",
+      "tldr": "The physical network chip address of the device that sent this hop.",
+      "details": "Only visible on your local network; once the packet leaves your router onto the internet, MAC addresses are swapped at each hop."
+    },
+    "eth.dst": {
+      "title": "Recipient Hardware Address (Destination MAC)",
+      "tldr": "The physical network chip address of the next hop (usually your router).",
+      "details": "Broadcast addresses (`ff:ff:ff:ff:ff:ff`) mean 'every device on this Wi-Fi network'."
+    },
+    "ip": {
+      "title": "IPv4 Header (Internet Addressing)",
+      "tldr": "The global mailing label with Source IP and Destination IP addresses.",
+      "details": "Unlike MAC addresses, IP addresses survive across the entire internet so replies know how to return to your router.",
+      "analogy": "The street address and return address written on the outside of an envelope."
+    },
+    "ip.src": {
+      "title": "Source IP Address",
+      "tldr": "The network address of the computer that sent this packet.",
+      "details": "Addresses starting with `192.168.`, `10.`, or `172.16–31.` are private addresses inside your home or office network."
+    },
+    "ip.dst": {
+      "title": "Destination IP Address",
+      "tldr": "The network address of the computer supposed to receive this packet.",
+      "details": "Public IPs belong to servers on the internet; private IPs belong to your router or nearby devices."
+    },
+    "ip.ttl": {
+      "title": "Time To Live (Hop Limit)",
+      "tldr": "A safety countdown preventing packets from looping forever if a router is misconfigured.",
+      "details": "Each router along the internet subtracts 1 from TTL. macOS normally starts at 64; Windows starts at 128.",
+      "analogy": "A self-destruct counter that expires if a letter gets stuck in a postal loop."
+    },
+    "ip.proto": {
+      "title": "Inside Protocol Number",
+      "tldr": "Tells the receiver which protocol is packed inside this IP envelope (e.g., 6 = TCP, 17 = UDP, 1 = ICMP).",
+      "details": "Works like a table of contents for the operating system's network stack."
+    },
+    "tcp": {
+      "title": "TCP Header (Reliable Stream)",
+      "tldr": "Manages connection setup, port numbers, ordering, and lost-packet recovery.",
+      "details": "Every TCP header carries source/destination ports, sequence numbers, and control flags like SYN, ACK, FIN, or RST."
+    },
+    "tcp.srcport": {
+      "title": "Source Port",
+      "tldr": "The door number on the sender's machine.",
+      "details": "Your Mac picks a temporary high port (e.g., 50000+) for each browser tab or app so replies reach the right tab."
+    },
+    "tcp.dstport": {
+      "title": "Destination Port",
+      "tldr": "The door number on the receiver's machine — reveals which service is being used.",
+      "details": "For example, port 443 means HTTPS (encrypted web), port 80 means plain HTTP, and port 22 means SSH."
+    },
+    "tcp.seq": {
+      "title": "Sequence Number",
+      "tldr": "A byte counter so the receiver can put packets back in exact order.",
+      "details": "If packet #2 arrives before packet #1, TCP uses the sequence number to reorder them cleanly."
+    },
+    "tcp.ack": {
+      "title": "Acknowledgment Number",
+      "tldr": "Says 'I received everything safely up to byte X — send byte X next!'",
+      "details": "How TCP confirms delivery without having to acknowledge every single byte separately."
+    },
+    "tcp.window_size": {
+      "title": "Receive Window Size",
+      "tldr": "How much more data the receiver currently has buffer space to accept.",
+      "details": "If this drops to 0 (`Zero Window`), the receiver is overwhelmed and asking the sender to pause."
+    },
+    "tcp.flags": {
+      "title": "TCP Control Flags",
+      "tldr": "Single-bit switches that signal connection state: Start (SYN), Confirm (ACK), Finish (FIN), or Abort (RST).",
+      "details": "Reading TCP flags is the fastest way to tell whether a connection opened cleanly, stalled, or crashed."
+    },
+    "tcp.flags.syn": {
+      "title": "SYN Flag (Synchronize / Knock)",
+      "tldr": "Requests a brand-new connection: 'Hi, can we start talking?'",
+      "details": "Always appears on the very first packet of a TCP connection (and on the server's SYN-ACK reply).",
+      "analogy": "Knocking on a door and holding out your hand to shake."
+    },
+    "tcp.flags.ack": {
+      "title": "ACK Flag (Acknowledgment)",
+      "tldr": "Confirms 'Got your previous packet!'",
+      "details": "Present on almost every packet after the very first SYN."
+    },
+    "tcp.flags.fin": {
+      "title": "FIN Flag (Finish)",
+      "tldr": "A polite goodbye: 'I have nothing more to send, let's close up.'",
+      "details": "Normal healthy connections end with FIN packets from both sides."
+    },
+    "tcp.flags.reset": {
+      "title": "RST Flag (Connection Reset)",
+      "tldr": "An abrupt hang-up! One side immediately killed the connection.",
+      "details": "Often happens when a port is closed, a firewall blocks traffic, or an app crashed mid-conversation.",
+      "analogy": "Slamming the phone down mid-sentence instead of saying goodbye."
+    },
+    "tcp.flags.push": {
+      "title": "PSH Flag (Push Data)",
+      "tldr": "Tells the receiving app 'Deliver this data to the app right away — don't wait to batch more!'",
+      "details": "Normal on interactive requests like HTTP GET or chat messages."
+    },
+    "tcp.analysis.retransmission": {
+      "title": "TCP Retransmission (Retry)",
+      "tldr": "The sender didn't hear back in time, so it sent the exact same packet again.",
+      "details": "Occasional retransmissions happen on busy Wi-Fi; lots of them cause slow web pages, buffering, or timeouts.",
+      "analogy": "Repeating yourself on a crackly phone call because the other person didn't say 'uh-huh'."
+    },
+    "tcp.analysis.duplicate_ack": {
+      "title": "Duplicate ACK (Missing Piece Ahead)",
+      "tldr": "The receiver noticed a gap in incoming packets and is hinting that an earlier packet is missing.",
+      "details": "Three duplicate ACKs in a row usually trigger a fast retransmission."
+    },
+    "tcp.analysis.zero_window": {
+      "title": "TCP Zero Window (Paused)",
+      "tldr": "The receiver's memory buffer is full, telling the sender to pause momentarily.",
+      "details": "Can happen when a slow device receives a huge download faster than its app can read it."
+    },
+    "udp": {
+      "title": "UDP Header",
+      "tldr": "Minimal 8-byte header holding just source port, destination port, length, and checksum.",
+      "details": "No handshakes or retransmissions — apps handle reliability themselves if needed."
+    },
+    "udp.srcport": {
+      "title": "UDP Source Port",
+      "tldr": "The sending port on your Mac or server.",
+      "details": "Used to route UDP replies back to the right program."
+    },
+    "udp.dstport": {
+      "title": "UDP Destination Port",
+      "tldr": "The service port on the receiving machine (e.g., 53 for DNS, 443 for QUIC, 5353 for mDNS).",
+      "details": "Helps identify which protocol or service this packet belongs to."
+    },
+    "dns": {
+      "title": "DNS Message",
+      "tldr": "Either a question asking for a domain's IP address, or the DNS server's answer.",
+      "details": "Healthy DNS queries usually take 5–40 milliseconds. Slow DNS makes every website feel sluggish."
+    },
+    "dns.qry.name": {
+      "title": "Queried Domain Name",
+      "tldr": "The exact website or hostname your Mac is looking up.",
+      "details": "Seeing unfamiliar domains here is a great way to spot what background apps are talking to."
+    },
+    "dns.a": {
+      "title": "DNS Answer (IPv4 Address)",
+      "tldr": "The IP address the DNS server returned for the requested website.",
+      "details": "Your Mac caches this answer briefly so it doesn't have to ask again on the next click."
+    },
+    "dns.flags.rcode": {
+      "title": "DNS Result Code",
+      "tldr": "Whether the domain lookup succeeded (`0 = No error`) or failed (`3 = NXDOMAIN / Does not exist`).",
+      "details": "NXDOMAIN usually means a typo in the domain name or a retired server."
+    },
+    "tls": {
+      "title": "TLS Encryption Layer",
+      "tldr": "Handles encryption setup (Handshake) and scrambled app messages (Application Data).",
+      "details": "Once the handshake finishes, Wireshark can only see packet sizes and timing — not your private data."
+    },
+    "tls.handshake.type": {
+      "title": "TLS Handshake Step",
+      "tldr": "Identifies whether this packet is a Client Hello, Server Hello, Certificate, or Key Exchange.",
+      "details": "The Client Hello and Server Hello agree on encryption algorithms before any secret data moves."
+    },
+    "tls.handshake.extensions_server_name": {
+      "title": "Server Name Indication (SNI)",
+      "tldr": "Reveals which website name your browser asked for inside an encrypted HTTPS connection.",
+      "details": "Because one server IP often hosts dozens of websites, the browser shares the hostname in the TLS Client Hello so the server picks the right certificate."
+    },
+    "tls.alert_message": {
+      "title": "TLS Security Alert",
+      "tldr": "An encrypted connection warning or error (like an expired/untrusted certificate or closed session).",
+      "details": "Fatal TLS alerts abort the HTTPS connection immediately to protect your security."
+    },
+    "http": {
+      "title": "HTTP Message (Unencrypted)",
+      "tldr": "Readable web request or response sent without HTTPS encryption.",
+      "details": "Because there is no TLS wrapper, headers, URLs, and body text are visible directly in the packet."
+    },
+    "http.request.method": {
+      "title": "HTTP Method (Action)",
+      "tldr": "What the browser wants to do: `GET` (fetch a page), `POST` (submit data), `PUT`, or `DELETE`.",
+      "details": "GET requests usually load pages or API data; POST requests often carry form submissions or logins."
+    },
+    "http.request.uri": {
+      "title": "Requested Path (URI)",
+      "tldr": "The specific page or API endpoint path after the domain name (e.g., `/login`).",
+      "details": "In plain HTTP, query parameters like `?user=alex` are visible to anyone capturing packets."
+    },
+    "http.response.code": {
+      "title": "HTTP Status Code",
+      "tldr": "Server's reply code: `200` = OK, `3xx` = Redirect, `4xx` = Your mistake/Not Found, `5xx` = Server crashed.",
+      "details": "Quick way to spot broken API calls or missing pages."
+    },
+    "arp": {
+      "title": "ARP Discovery Message",
+      "tldr": "Local-network question/answer pairing IP addresses with Wi-Fi/Ethernet hardware addresses.",
+      "details": "Completely normal background chatter on every home and office network."
+    },
+    "arp.opcode": {
+      "title": "ARP Operation",
+      "tldr": "`1 = Request` ('Who has this IP?') or `2 = Reply` ('I do, here is my hardware address!').",
+      "details": "Your Mac caches ARP answers for a few minutes before refreshing."
+    },
+    "icmp": {
+      "title": "ICMP Diagnostic Message",
+      "tldr": "Ping probes and network error notices.",
+      "details": "Ping uses Echo Request (type 8) and Echo Reply (type 0)."
+    },
+    "icmp.type": {
+      "title": "ICMP Message Type",
+      "tldr": "`8 = Ping Request`, `0 = Ping Reply`, `3 = Destination Unreachable`, `11 = Time Exceeded`.",
+      "details": "Types 3 and 11 help diagnose blocked ports or routing loops."
+    }
+  },
+  "ports": {
+    "22": { "service": "SSH", "summary": "Encrypted remote terminal & file copy", "encrypted": true },
+    "53": { "service": "DNS", "summary": "Domain name lookup (phonebook)", "encrypted": false },
+    "67": { "service": "DHCP Server", "summary": "Assigns IP addresses on Wi-Fi", "encrypted": false },
+    "68": { "service": "DHCP Client", "summary": "Requests an IP address on Wi-Fi", "encrypted": false },
+    "80": { "service": "HTTP", "summary": "Unencrypted web traffic", "encrypted": false },
+    "123": { "service": "NTP", "summary": "Automatic clock synchronization", "encrypted": false },
+    "143": { "service": "IMAP", "summary": "Unencrypted email retrieval", "encrypted": false },
+    "443": { "service": "HTTPS / TLS / QUIC", "summary": "Encrypted web & API traffic", "encrypted": true },
+    "465": { "service": "SMTPS", "summary": "Encrypted outgoing email", "encrypted": true },
+    "587": { "service": "SMTP Submission", "summary": "Outgoing email (usually STARTTLS)", "encrypted": true },
+    "993": { "service": "IMAPS", "summary": "Encrypted email retrieval", "encrypted": true },
+    "3306": { "service": "MySQL", "summary": "Database connection", "encrypted": false },
+    "5353": { "service": "mDNS (Bonjour)", "summary": "Local Apple/AirPlay/printer discovery", "encrypted": false },
+    "5432": { "service": "PostgreSQL", "summary": "Database connection", "encrypted": false },
+    "6379": { "service": "Redis", "summary": "In-memory cache / database", "encrypted": false },
+    "8000": { "service": "Local Dev Web", "summary": "Common local development server port", "encrypted": false },
+    "8080": { "service": "Alt HTTP", "summary": "Alternative unencrypted web/proxy port", "encrypted": false },
+    "8443": { "service": "Alt HTTPS", "summary": "Alternative encrypted web/API port", "encrypted": true }
+  }
+}
