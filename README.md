@@ -4,6 +4,13 @@
 
 ![Wirefish native macOS UI showing live capture, Activity Stories, Explain Balloon, and Wireshark Protocol Tree](docs/screenshot.jpg)
 
+## Download
+
+- **[Download Wirefish v0.1.0 (.dmg)](https://github.com/jpferreria/wirefish/releases/download/v0.1.0/Wirefish-0.1.0.dmg)**
+- [View all GitHub Releases](https://github.com/jpferreria/wirefish/releases)
+
+Open the `.dmg` and drag **Wirefish** into **Applications**. Requires macOS 14+ and local Wireshark CLI tools (`brew install wireshark`).
+
 ## Key Features
 
 - **Zero Bundling**: Uses your existing Homebrew / Wireshark.app binaries (`dumpcap`, `tshark`, `sharkd`).
@@ -39,6 +46,10 @@ swift run Wirefish
 chmod +x scripts/build-app.sh
 ./scripts/build-app.sh
 open dist/Wirefish.app
+
+# Package a distributable .dmg in dist/Wirefish-0.1.0.dmg
+chmod +x scripts/build-dmg.sh
+./scripts/build-dmg.sh
 ```
 
 ## Enabling Live Wi-Fi / Ethernet Capture on macOS
