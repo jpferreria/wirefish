@@ -64,8 +64,38 @@ struct InspectorDrawerView: View {
                 EndpointPill(label: packet.resolvedDestination, subtitle: packet.destinationPort.map { ":\($0)" })
             }
 
-            if let detail = state.selectedPacketDetail, !detail.followOptions.isEmpty {
-                HStack(spacing: 8) {
+            if let story = state.selectedStory,
+               (story.retransmissionCount > 0 || story.resetCount > 0 || story.duplicateAckCount > 0) {
+                HStack(spacing: 6) {
+                    if story.retransmissionCount > 0 {
+                        Label("\(story.retransmissionCount) retries", systemImage: "arrow.clockwise")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(.orange)
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 2)
+                            .background(Color.orange.opacity(0.14), in: Capsule())
+                    }
+                    if story.duplicateAckCount > 0 {
+                        Label("\(story.duplicateAckCount) dup ACKs", systemImage: "exclamationmark.circle")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(.orange)
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 2)
+                            .background(Color.orange.opacity(0.14), in: Capsule())
+                    }
+                    if story.resetCount > 0 {
+                        Label("\(story.resetCount) reset(s)", systemImage: "xmark.octagon")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(.red)
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 2)
+                            .background(Color.red.opacity(0.14), in: Capsule())
+                    }
+                }
+            }
+
+            HStack(spacing: 8) {
+                if let detail = state.selectedPacketDetail, !detail.followOptions.isEmpty {
                     ForEach(detail.followOptions.prefix(2)) { opt in
                         Button {
                             state.openFollowStream(opt)
@@ -77,8 +107,34 @@ struct InspectorDrawerView: View {
                         .controlSize(.small)
                     }
                 }
-                .padding(.top, 2)
+
+                if let story = state.selectedStory {
+                    Menu {
+                        Button {
+                            state.copyIncidentReport(for: story, anonymizeIPs: false)
+                        } label: {
+                            Label("Copy Plain-English Report", systemImage: "doc.on.doc")
+                        }
+                        Button {
+                            state.copyIncidentReport(for: story, anonymizeIPs: true)
+                        } label: {
+                            Label("Copy Anonymized Report (Hide IPs)", systemImage: "eye.slash")
+                        }
+                        Divider()
+                        Button {
+                            state.exportStoryCapture(story)
+                        } label: {
+                            Label("Export Activity as .pcapng…", systemImage: "square.and.arrow.up")
+                        }
+                    } label: {
+                        Label("Share / Export", systemImage: "square.and.arrow.up")
+                            .font(.caption.weight(.semibold))
+                    }
+                    .menuStyle(.borderlessButton)
+                    .fixedSize()
+                }
             }
+            .padding(.top, 2)
         }
         .padding(14)
         .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 12))

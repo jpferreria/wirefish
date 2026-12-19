@@ -230,21 +230,112 @@ public final class OfflineExplanationEngine: ExplanationProvider, @unchecked Sen
     public func explain(story: ActivityStory) -> ExplanationResult {
         let protoKey = story.protocolBadge.uppercased()
         let protoEntry = catalog.protocols[protoKey]
+        let packetCount = max(1, story.packetNumbers.count)
+        let sizeText = ByteCountFormatter.string(fromByteCount: Int64(story.totalBytes), countStyle: .file)
+
         let encryptionNote = story.isEncrypted
             ? "This conversation is encrypted, keeping its contents private."
             : (story.isPlaintextRisk
                 ? "Caution: this traffic is unencrypted, so anyone on the same network could read it."
                 : "This is standard local/control traffic.")
 
+        // Rich root-cause diagnosis when concrete problems exist
+        if story.resetCount > 0 {
+            let retryPhrase = story.retransmissionCount > 0
+                ? " Before dropping, \(story.retransmissionCount) packet(s) also had to be retried."
+                : ""
+            return ExplanationResult(
+                title: story.title,
+                tldr: story.plainEnglishNarrative,
+                contextualDetails: "Wirefish saw \(story.resetCount) abrupt TCP Reset (`RST`) packet(s) across \(packetCount) total packets (\(sizeText) over \(story.durationMilliseconds) ms).\(retryPhrase)\n\nResets usually happen when a server port is closed, a firewall drops the connection, or an app cancels a request mid-flight.",
+                analogy: "Like someone slamming the phone down mid-sentence instead of saying goodbye.",
+                health: .error,
+                healthBadgeText: story.healthSummary,
+                wiresharkTerm: story.displayFilter,
+                suggestedFilter: "(\(story.displayFilter)) && tcp.flags.reset == 1",
+                providerName: providerName
+            )
+        }
+
+        if story.retransmissionCount > 0 {
+            let pct = Double(story.retransmissionCount) / Double(packetCount) * 100.0
+            let pctFormatted = String(format: "%.1f%%", pct)
+            let severityHint: String
+            if pct >= 8.0 {
+                severityHint = "That is heavy packet loss — usually caused by weak Wi-Fi signal, interference, or a congested router."
+            } else if pct >= 2.0 {
+                severityHint = "That is moderate packet loss — you may notice brief pauses, slower loads, or buffering."
+            } else {
+                severityHint = "A small number of retries (<2%) is normal on Wi-Fi and TCP recovers automatically."
+            }
+            let dupAckNote = story.duplicateAckCount > 0
+                ? " The receiver also sent \(story.duplicateAckCount) duplicate ACK(s) while waiting for missing pieces."
+                : ""
+
+            return ExplanationResult(
+                title: story.title,
+                tldr: story.plainEnglishNarrative,
+                contextualDetails: "\(story.retransmissionCount) of \(packetCount) packets (~\(pctFormatted) packet loss) had to be resent.\(dupAckNote) \(severityHint)\n\n\(encryptionNote) Total transferred: \(sizeText) over \(story.durationMilliseconds) ms.",
+                analogy: "Repeating yourself on a crackly phone call because the other person didn't hear your last sentence.",
+                health: story.health,
+                healthBadgeText: story.healthSummary,
+                wiresharkTerm: story.displayFilter,
+                suggestedFilter: "(\(story.displayFilter)) && tcp.analysis.retransmission",
+                providerName: providerName
+            )
+        }
+
+        if story.dnsErrorCount > 0 {
+            return ExplanationResult(
+                title: story.title,
+                tldr: story.plainEnglishNarrative,
+                contextualDetails: "This lookup recorded \(story.dnsErrorCount) DNS error response(s). Most commonly `NXDOMAIN` means a typo in the domain name, an outdated bookmark, or a retired hostname.",
+                analogy: "Like calling directory assistance and hearing 'There is no listing under that name.'",
+                health: .error,
+                healthBadgeText: story.healthSummary,
+                wiresharkTerm: story.displayFilter,
+                suggestedFilter: "dns.flags.rcode != 0",
+                providerName: providerName
+            )
+        }
+
+        if story.httpErrorCount > 0 {
+            return ExplanationResult(
+                title: story.title,
+                tldr: story.plainEnglishNarrative,
+                contextualDetails: "The server returned \(story.httpErrorCount) HTTP error status code(s) (4xx client error or 5xx server error). \(encryptionNote)",
+                analogy: "Like knocking on a store door and getting handed a 'Not Found' or 'Out of Order' slip.",
+                health: story.health,
+                healthBadgeText: story.healthSummary,
+                wiresharkTerm: story.displayFilter,
+                suggestedFilter: "(\(story.displayFilter)) && http.response.code >= 400",
+                providerName: providerName
+            )
+        }
+
         return ExplanationResult(
             title: story.title,
             tldr: story.plainEnglishNarrative,
-            contextualDetails: "\(encryptionNote) It spans \(story.packetNumbers.count) packet(s) totaling \(ByteCountFormatter.string(fromByteCount: Int64(story.totalBytes), countStyle: .file)) over \(story.durationMilliseconds) ms.\(protoEntry.map { "\n\n\($0.details)" } ?? "")",
+            contextualDetails: "\(encryptionNote) It spans \(packetCount) packet(s) totaling \(sizeText) over \(story.durationMilliseconds) ms.\(protoEntry.map { "\n\n\($0.details)" } ?? "")",
             analogy: protoEntry?.analogy,
             health: story.health,
             healthBadgeText: story.healthSummary,
             wiresharkTerm: story.displayFilter,
             suggestedFilter: story.displayFilter,
+            providerName: providerName
+        )
+    }
+
+    public func explain(alert: SecurityAlert) -> ExplanationResult {
+        ExplanationResult(
+            title: alert.title,
+            tldr: alert.summary,
+            contextualDetails: "\(alert.details)\n\nCommon benign cause: \(alert.falsePositiveNote)",
+            analogy: alert.rule.shortDescription,
+            health: alert.severity.packetSeverity,
+            healthBadgeText: alert.severity.badgeLabel,
+            wiresharkTerm: alert.displayFilter,
+            suggestedFilter: alert.displayFilter,
             providerName: providerName
         )
     }

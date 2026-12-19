@@ -3,6 +3,43 @@ import Foundation
 /// Runs `tshark` to extract structured tab-separated packet fields and turns them
 /// into beginner-friendly `PacketSummary` values.
 public enum TsharkFieldExtractor {
+    private enum Col {
+        static let frameNumber = 0
+        static let timeRelative = 1
+        static let source = 2
+        static let destination = 3
+        static let protocolName = 4
+        static let length = 5
+        static let info = 6
+        static let tcpSrcPort = 7
+        static let tcpDstPort = 8
+        static let udpSrcPort = 9
+        static let udpDstPort = 10
+        static let tcpFlags = 11
+        static let tcpStream = 12
+        static let udpStream = 13
+        static let dnsQuery = 14
+        static let dnsAnswer = 15
+        static let dnsRcode = 16
+        static let tlsSNI = 17
+        static let httpMethod = 18
+        static let httpHost = 19
+        static let httpURI = 20
+        static let httpStatusCode = 21
+        static let tcpRetransmission = 22
+        static let tcpFastRetransmission = 23
+        static let tcpDuplicateAck = 24
+        static let expertSeverity = 25
+        static let arpOpcode = 26
+        static let icmpType = 27
+        static let ethSrcResolved = 28
+        static let ethDstResolved = 29
+        static let ethSrc = 30
+        static let arpSrcIP = 31
+        static let arpSrcMAC = 32
+        static let httpAuthorization = 33
+    }
+
     public static let fields: [String] = [
         "frame.number",
         "frame.time_relative",
@@ -28,9 +65,16 @@ public enum TsharkFieldExtractor {
         "http.response.code",
         "tcp.analysis.retransmission",
         "tcp.analysis.fast_retransmission",
+        "tcp.analysis.duplicate_ack",
         "_ws.expert.severity",
         "arp.opcode",
-        "icmp.type"
+        "icmp.type",
+        "eth.src_resolved",
+        "eth.dst_resolved",
+        "eth.src",
+        "arp.src.proto_ipv4",
+        "arp.src.hw_mac",
+        "http.authorization"
     ]
 
     public static func baseArguments(inputPath: String) -> [String] {
@@ -97,38 +141,46 @@ public enum TsharkFieldExtractor {
             Int(col(index))
         }
 
-        let timeRel = Double(col(1)) ?? 0
-        let source = col(2)
-        let destination = col(3)
-        let protocolName = col(4)
-        let length = Int(col(5)) ?? 0
-        let info = col(6)
+        let timeRel = Double(col(Col.timeRelative)) ?? 0
+        let source = col(Col.source)
+        let destination = col(Col.destination)
+        let protocolName = col(Col.protocolName)
+        let length = Int(col(Col.length)) ?? 0
+        let info = col(Col.info)
 
-        let tcpSport = optInt(7)
-        let tcpDport = optInt(8)
-        let udpSport = optInt(9)
-        let udpDport = optInt(10)
+        let tcpSport = optInt(Col.tcpSrcPort)
+        let tcpDport = optInt(Col.tcpDstPort)
+        let udpSport = optInt(Col.udpSrcPort)
+        let udpDport = optInt(Col.udpDstPort)
         let sourcePort = tcpSport ?? udpSport
         let destinationPort = tcpDport ?? udpDport
 
-        let tcpFlags = optString(11)
-        let tcpStream = optString(12)
-        let udpStream = optString(13)
+        let tcpFlags = optString(Col.tcpFlags)
+        let tcpStream = optString(Col.tcpStream)
+        let udpStream = optString(Col.udpStream)
         let streamId: String? = tcpStream.map { "tcp:\($0)" } ?? udpStream.map { "udp:\($0)" }
 
-        let dnsQuery = optString(14)
-        let dnsAnswer = optString(15)
-        let dnsRcode = optInt(16)
-        let tlsSNI = optString(17)
-        let httpMethod = optString(18)
-        let httpHost = optString(19)
-        let httpURI = optString(20)
-        let httpStatusCode = optInt(21)
+        let dnsQuery = optString(Col.dnsQuery)
+        let dnsAnswer = optString(Col.dnsAnswer)
+        let dnsRcode = optInt(Col.dnsRcode)
+        let tlsSNI = optString(Col.tlsSNI)
+        let httpMethod = optString(Col.httpMethod)
+        let httpHost = optString(Col.httpHost)
+        let httpURI = optString(Col.httpURI)
+        let httpStatusCode = optInt(Col.httpStatusCode)
 
-        let isRetrans = !col(22).isEmpty || !col(23).isEmpty
-        let expertSeverity = optString(24)
-        let arpOpcode = optInt(25)
-        let icmpType = optInt(26)
+        let isRetrans = !col(Col.tcpRetransmission).isEmpty || !col(Col.tcpFastRetransmission).isEmpty
+        let isDupAck = !col(Col.tcpDuplicateAck).isEmpty
+        let expertSeverity = optString(Col.expertSeverity)
+        let arpOpcode = optInt(Col.arpOpcode)
+        let icmpType = optInt(Col.icmpType)
+        let ethSrcResolved = optString(Col.ethSrcResolved)
+        let ethDstResolved = optString(Col.ethDstResolved)
+        let ethSrc = optString(Col.ethSrc)
+        let arpSrcIP = optString(Col.arpSrcIP)
+        let arpSrcMAC = optString(Col.arpSrcMAC)
+        // Only record presence of an Authorization header; never store raw credentials.
+        let hasHTTPAuthorization = !col(Col.httpAuthorization).isEmpty
 
         let severity = classifySeverity(
             protocolName: protocolName,
@@ -137,6 +189,7 @@ public enum TsharkFieldExtractor {
             dnsRcode: dnsRcode,
             httpStatusCode: httpStatusCode,
             isRetransmission: isRetrans,
+            isDuplicateAck: isDupAck,
             expertSeverity: expertSeverity
         )
 
@@ -164,6 +217,7 @@ public enum TsharkFieldExtractor {
             httpURI: httpURI,
             httpStatusCode: httpStatusCode,
             isRetransmission: isRetrans,
+            isDuplicateAck: isDupAck,
             arpOpcode: arpOpcode,
             icmpType: icmpType
         )
@@ -188,7 +242,14 @@ public enum TsharkFieldExtractor {
             httpURI: httpURI,
             httpStatusCode: httpStatusCode,
             isRetransmission: isRetrans,
+            isDuplicateAck: isDupAck,
             expertSeverity: expertSeverity,
+            ethSource: ethSrc,
+            ethSourceResolved: ethSrcResolved,
+            ethDestinationResolved: ethDstResolved,
+            arpSrcIP: arpSrcIP,
+            arpSrcMAC: arpSrcMAC,
+            hasHTTPAuthorization: hasHTTPAuthorization,
             severity: severity,
             category: category,
             humanSummary: humanSummary,
@@ -203,6 +264,7 @@ public enum TsharkFieldExtractor {
         dnsRcode: Int?,
         httpStatusCode: Int?,
         isRetransmission: Bool,
+        isDuplicateAck: Bool,
         expertSeverity: String?
     ) -> PacketSeverity {
         let lowerInfo = info.lowercased()
@@ -222,7 +284,7 @@ public enum TsharkFieldExtractor {
             if exp == "error" { return .error }
             if exp == "warn" || exp == "warning" { return .warning }
         }
-        if isRetransmission || lowerInfo.contains("retransmission") || lowerInfo.contains("dup ack") {
+        if isRetransmission || isDuplicateAck || lowerInfo.contains("retransmission") || lowerInfo.contains("dup ack") {
             return .warning
         }
         if proto == "HTTP" {
@@ -275,6 +337,7 @@ public enum TsharkFieldExtractor {
         httpURI: String?,
         httpStatusCode: Int?,
         isRetransmission: Bool,
+        isDuplicateAck: Bool,
         arpOpcode: Int?,
         icmpType: Int?
     ) -> String {
@@ -282,6 +345,10 @@ public enum TsharkFieldExtractor {
 
         if isRetransmission {
             return "Resending lost packet (\(proto)) — waiting for reply"
+        }
+
+        if isDuplicateAck {
+            return "Duplicate ACK — receiver noticed a gap in packets"
         }
 
         if proto == "DNS" || proto == "MDNS" {

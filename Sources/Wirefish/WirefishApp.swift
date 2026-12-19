@@ -42,6 +42,20 @@ struct WirefishApp: App {
 
                 Divider()
 
+                Button("Save Capture As…") {
+                    appState.presentSaveCapturePanel(filteredOnly: false)
+                }
+                .keyboardShortcut("s", modifiers: [.command])
+                .disabled(!appState.hasSession || appState.activeFileURL == nil)
+
+                Button("Export Filtered Capture…") {
+                    appState.presentSaveCapturePanel(filteredOnly: true)
+                }
+                .keyboardShortcut("s", modifiers: [.command, .shift])
+                .disabled(!appState.hasSession || appState.activeFileURL == nil)
+
+                Divider()
+
                 Button("Close Capture") {
                     Task { await appState.returnToStart() }
                 }
@@ -59,6 +73,10 @@ struct WirefishApp: App {
                 Button("Check Permissions & Setup…") {
                     appState.showSetupSheet = true
                 }
+
+                Button("Security Alerts & Notifications…") {
+                    appState.showAlertSettingsSheet = true
+                }
             }
 
             CommandMenu("View") {
@@ -67,10 +85,15 @@ struct WirefishApp: App {
                 }
                 .keyboardShortcut("1", modifiers: [.command])
 
+                Button("By App") {
+                    appState.viewMode = .apps
+                }
+                .keyboardShortcut("2", modifiers: [.command])
+
                 Button("Packet List") {
                     appState.viewMode = .packets
                 }
-                .keyboardShortcut("2", modifiers: [.command])
+                .keyboardShortcut("3", modifiers: [.command])
 
                 Divider()
 

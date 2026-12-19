@@ -1,0 +1,214 @@
+import Foundation
+
+public enum ExportError: Error, LocalizedError, Sendable {
+    case tsharkFailed(String)
+
+    public var errorDescription: String? {
+        switch self {
+        case .tsharkFailed(let detail):
+            return "Export failed: \(detail)"
+        }
+    }
+}
+
+/// Saves full or filtered `.pcapng` captures and renders shareable Markdown incident reports.
+public enum ReportExporter {
+    /// Exports either the full capture (fast file copy) or a display-filtered `.pcapng` subset via `tshark`.
+    public static func exportCapture(
+        tsharkURL: URL,
+        sourceURL: URL,
+        destinationURL: URL,
+        displayFilter: String?
+    ) async throws {
+        let trimmedFilter = displayFilter?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        try await Task.detached(priority: .userInitiated) {
+            let fm = FileManager.default
+            if trimmedFilter.isEmpty {
+                if sourceURL.standardizedFileURL == destinationURL.standardizedFileURL {
+                    return
+                }
+                if fm.fileExists(atPath: destinationURL.path) {
+                    try fm.removeItem(at: destinationURL)
+                }
+                try fm.copyItem(at: sourceURL, to: destinationURL)
+                return
+            }
+
+            let process = Process()
+            process.executableURL = tsharkURL
+            process.arguments = [
+                "-r", sourceURL.path,
+                "-Y", trimmedFilter,
+                "-w", destinationURL.path,
+                "-F", "pcapng"
+            ]
+            let stderr = Pipe()
+            process.standardOutput = Pipe()
+            process.standardError = stderr
+            try process.run()
+            let errData = stderr.fileHandleForReading.readDataToEndOfFile()
+            process.waitUntilExit()
+
+            if process.terminationStatus != 0 {
+                let msg = String(data: errData, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines)
+                throw ExportError.tsharkFailed(msg?.isEmpty == false ? msg! : "tshark exited with status \(process.terminationStatus)")
+            }
+        }.value
+    }
+
+    /// Generates a plain-English Markdown incident report for an `ActivityStory`,
+    /// optionally anonymizing IPv4 (RFC 5737) and IPv6 (RFC 3849) addresses.
+    public static func generateIncidentReport(
+        story: ActivityStory,
+        packets: [PacketSummary],
+        explanation: ExplanationResult,
+        anonymizeIPs: Bool
+    ) -> String {
+        let storyPackets = packets
+            .filter { story.packetNumbers.contains($0.number) }
+            .sorted { $0.number < $1.number }
+
+        let sizeText = ByteCountFormatter.string(fromByteCount: Int64(story.totalBytes), countStyle: .file)
+        var lines: [String] = []
+        lines.append("# Wirefish Incident Report: \(story.title)")
+        lines.append("")
+        lines.append("- **Health:** \(story.healthSummary) (\(story.health.badgeLabel))")
+        if let proc = story.processName, !proc.isEmpty {
+            lines.append("- **App:** \(proc)")
+        }
+        lines.append("- **Protocol:** \(story.protocolBadge)\(story.isEncrypted ? " (Encrypted)" : (story.isPlaintextRisk ? " (Unencrypted)" : ""))")
+        lines.append("- **Traffic:** \(story.packetNumbers.count) packets · \(sizeText) · \(story.durationMilliseconds) ms")
+        if story.retransmissionCount > 0 {
+            let pct = String(format: "%.1f%%", Double(story.retransmissionCount) / Double(max(1, story.packetNumbers.count)) * 100.0)
+            lines.append("- **Retransmissions:** \(story.retransmissionCount) (~\(pct))")
+        }
+        if story.duplicateAckCount > 0 {
+            lines.append("- **Duplicate ACKs:** \(story.duplicateAckCount)")
+        }
+        if story.resetCount > 0 {
+            lines.append("- **TCP Resets:** \(story.resetCount)")
+        }
+        if story.dnsErrorCount > 0 {
+            lines.append("- **DNS Errors:** \(story.dnsErrorCount)")
+        }
+        if story.httpErrorCount > 0 {
+            lines.append("- **HTTP Errors (4xx/5xx):** \(story.httpErrorCount)")
+        }
+        lines.append("- **Wireshark Filter:** `\(story.displayFilter)`")
+        lines.append("")
+        lines.append("## Plain-English Summary")
+        lines.append(story.plainEnglishNarrative)
+        lines.append("")
+        lines.append("## Diagnosis")
+        lines.append(explanation.contextualDetails)
+        lines.append("")
+        if !storyPackets.isEmpty {
+            lines.append("## Packet Timeline (first \(min(25, storyPackets.count)) of \(storyPackets.count))")
+            lines.append("| # | Time | From → To | Protocol | Summary |")
+            lines.append("|---|------|-----------|----------|---------|")
+            for pkt in storyPackets.prefix(25) {
+                let timeStr = String(format: "%.3fs", pkt.timeRelative)
+                let summary = pkt.humanSummary.replacingOccurrences(of: "|", with: "\\|")
+                lines.append("| \(pkt.number) | \(timeStr) | \(pkt.resolvedSource) → \(pkt.resolvedDestination) | \(pkt.protocolName) | \(summary) |")
+            }
+        }
+
+        let report = lines.joined(separator: "\n")
+        return anonymizeIPs ? anonymizeAddresses(in: report) : report
+    }
+
+    static func anonymizeAddresses(in text: String) -> String {
+        var output = text
+        var ipv4Map: [String: String] = [:]
+        var ipv6Map: [String: String] = [:]
+        var nextV4 = 1
+        var nextV6 = 1
+
+        // Replace IPv4 addresses deterministically using RFC 5737 (192.0.2.x)
+        if let regex = try? NSRegularExpression(pattern: #"\b(?:\d{1,3}\.){3}\d{1,3}\b"#) {
+            let matches = regex.matches(in: output, range: NSRange(output.startIndex..., in: output))
+            for match in matches.reversed() {
+                guard let range = Range(match.range, in: output) else { continue }
+                let ip = String(output[range])
+                if ip.hasPrefix("192.0.2.") { continue }
+                let replacement: String
+                if let existing = ipv4Map[ip] {
+                    replacement = existing
+                } else {
+                    let created = "192.0.2.\(min(254, nextV4))"
+                    nextV4 += 1
+                    ipv4Map[ip] = created
+                    replacement = created
+                }
+                output.replaceSubrange(range, with: replacement)
+            }
+        }
+
+        // Replace IPv6 addresses deterministically using RFC 3849 (2001:db8::x)
+        if let regex = try? NSRegularExpression(pattern: #"(?i)\b(?:[0-9a-f]{0,4}:){2,7}[0-9a-f]{0,4}\b"#) {
+            let matches = regex.matches(in: output, range: NSRange(output.startIndex..., in: output))
+            for match in matches.reversed() {
+                guard let range = Range(match.range, in: output) else { continue }
+                let ip = String(output[range])
+                let lower = ip.lowercased()
+                if lower.hasPrefix("2001:db8::") || ip == "::" || !ip.contains(":") { continue }
+                // Skip time-like tokens or MAC addresses (6 colon-separated 2-char hex pairs)
+                let colons = ip.filter { $0 == ":" }.count
+                let segments = ip.split(separator: ":")
+                if colons == 5 && segments.count == 6 && segments.allSatisfy({ $0.count == 2 }) {
+                    continue
+                }
+                let replacement: String
+                if let existing = ipv6Map[lower] {
+                    replacement = existing
+                } else {
+                    let created = "2001:db8::\(nextV6)"
+                    nextV6 += 1
+                    ipv6Map[lower] = created
+                    replacement = created
+                }
+                output.replaceSubrange(range, with: replacement)
+            }
+        }
+
+        return output
+    }
+}
+
+/// Extracts and replaces the trailing Wireshark field token for `sharkd` autocomplete.
+public enum FilterCompletionHelper {
+    public static func extractTrailingToken(from filter: String) -> (token: String, range: Range<String.Index>)? {
+        guard !filter.isEmpty else { return nil }
+        // Must end with a field character (letter, digit, _, ., -)
+        guard let last = filter.last, isFieldChar(last) else { return nil }
+
+        var start = filter.endIndex
+        while start > filter.startIndex {
+            let prev = filter.index(before: start)
+            if isFieldChar(filter[prev]) {
+                start = prev
+            } else {
+                break
+            }
+        }
+
+        let token = String(filter[start..<filter.endIndex])
+        guard token.count >= 2, let first = token.first, first.isLetter else {
+            return nil
+        }
+        return (token, start..<filter.endIndex)
+    }
+
+    public static func replacingTrailingToken(in filter: String, with field: String) -> String {
+        guard let match = extractTrailingToken(from: filter) else {
+            return filter + field
+        }
+        var copy = filter
+        copy.replaceSubrange(match.range, with: field)
+        return copy
+    }
+
+    private static func isFieldChar(_ ch: Character) -> Bool {
+        ch.isLetter || ch.isNumber || ch == "." || ch == "_" || ch == "-"
+    }
+}

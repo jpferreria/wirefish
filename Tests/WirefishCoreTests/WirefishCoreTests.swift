@@ -189,4 +189,382 @@ struct WirefishCoreTests {
         #expect(httpsPortExp.title.contains("443"))
         #expect(httpsPortExp.title.contains("HTTPS"))
     }
+
+    @Test("FlowGrouper names local IPv6 as Your Mac, gateway as Your Router, and fixes ICMPv6 Ping badge")
+    func testLocalNetworkContextAndIPv6Naming() {
+        let context = LocalNetworkContext(
+            localAddresses: ["2001:4450:4f26:f000:d0af:1a9d:cd:578d", "192.168.1.73"],
+            gatewayAddresses: ["fe80::1%en0", "192.168.1.1"]
+        )
+        let grouper = FlowGrouper(localContext: context)
+
+        let raw: [PacketSummary] = [
+            PacketSummary(
+                number: 1,
+                timeRelative: 0.0,
+                source: "2001:4450:4f26:f000:d0af:1a9d:cd:578d",
+                destination: "fe80::1",
+                protocolName: "ICMPv6",
+                length: 86,
+                info: "Echo (ping) request",
+                ethDestinationResolved: "HuaweiTechno_78:76:e0",
+                severity: .normal,
+                category: .local,
+                humanSummary: "Ping request"
+            ),
+            PacketSummary(
+                number: 2,
+                timeRelative: 0.01,
+                source: "fe80::1",
+                destination: "2001:4450:4f26:f000:d0af:1a9d:cd:578d",
+                protocolName: "ICMPv6",
+                length: 86,
+                info: "Echo (ping) reply",
+                ethSourceResolved: "HuaweiTechno_78:76:e0",
+                severity: .normal,
+                category: .local,
+                humanSummary: "Ping reply"
+            )
+        ]
+
+        let enriched = grouper.enrich(packets: raw, processInfoByPort: [:])
+        #expect(enriched[0].resolvedSource == "Your Mac")
+        #expect(enriched[0].resolvedDestination == "Your Router (Huawei)")
+
+        let stories = grouper.groupStories(from: enriched)
+        #expect(stories.count == 1)
+        let pingStory = stories[0]
+        #expect(pingStory.protocolBadge == "Ping")
+        #expect(pingStory.protocolBadge != "HTTPS")
+        #expect(pingStory.title.contains("Your Router (Huawei)"))
+    }
+
+    @Test("ExplanationEngine produces deeper retry loss percentage and reset root-cause diagnoses")
+    func testDeeperRetryAndResetExplanations() {
+        let engine = OfflineExplanationEngine()
+
+        let retryStory = ActivityStory(
+            id: "tcp:9",
+            title: "Your Mac → api.example.com",
+            subtitle: "Safari · HTTPS · 50 packets",
+            protocolBadge: "HTTPS",
+            packetNumbers: Array(1...50),
+            totalBytes: 42_000,
+            startTime: 0.0,
+            endTime: 1.5,
+            health: .warning,
+            healthSummary: "Slow / Retries",
+            plainEnglishNarrative: "Exchanged data with api.example.com, but 4 of 50 packets (8.0%) had to be resent along the way.",
+            isEncrypted: true,
+            isPlaintextRisk: false,
+            explainTopicKey: "HTTPS",
+            displayFilter: "tcp.stream eq 9",
+            processName: "Safari",
+            retransmissionCount: 4,
+            duplicateAckCount: 2
+        )
+
+        let retryExp = engine.explain(story: retryStory)
+        #expect(retryExp.contextualDetails.contains("8.0%"))
+        #expect(retryExp.contextualDetails.contains("heavy packet loss"))
+        #expect(retryExp.contextualDetails.contains("2 duplicate ACK"))
+        #expect(retryExp.suggestedFilter == "(tcp.stream eq 9) && tcp.analysis.retransmission")
+
+        let resetStory = ActivityStory(
+            id: "tcp:10",
+            title: "Your Mac → broken.example.com",
+            subtitle: "curl · TCP · 5 packets",
+            protocolBadge: "TCP",
+            packetNumbers: Array(1...5),
+            totalBytes: 500,
+            startTime: 0.0,
+            endTime: 0.2,
+            health: .error,
+            healthSummary: "Connection Reset",
+            plainEnglishNarrative: "Connection reset.",
+            isEncrypted: false,
+            isPlaintextRisk: false,
+            explainTopicKey: "TCP",
+            displayFilter: "tcp.stream eq 10",
+            retransmissionCount: 1,
+            resetCount: 2
+        )
+
+        let resetExp = engine.explain(story: resetStory)
+        #expect(resetExp.health == .error)
+        #expect(resetExp.contextualDetails.contains("2 abrupt TCP Reset"))
+        #expect(resetExp.contextualDetails.contains("1 packet(s) also had to be retried"))
+        #expect(resetExp.suggestedFilter == "(tcp.stream eq 10) && tcp.flags.reset == 1")
+    }
+
+    @Test("FlowGrouper.groupByApp aggregates traffic per app and prioritizes apps with problems")
+    func testAppGrouping() {
+        let grouper = FlowGrouper()
+        let stories: [ActivityStory] = [
+            ActivityStory(
+                id: "s1", title: "Your Mac → cdn.example.com", subtitle: "Safari · HTTPS",
+                protocolBadge: "HTTPS", packetNumbers: [1, 2, 3], totalBytes: 50_000,
+                startTime: 0, endTime: 1, health: .normal, healthSummary: "Encrypted & Healthy",
+                plainEnglishNarrative: "Healthy", isEncrypted: true, isPlaintextRisk: false,
+                explainTopicKey: "HTTPS", displayFilter: "tcp.stream eq 0",
+                processName: "Safari", processPID: 100, appBundlePath: "/Applications/Safari.app"
+            ),
+            ActivityStory(
+                id: "s2", title: "Your Mac → api.chat.com", subtitle: "Slack · HTTPS",
+                protocolBadge: "HTTPS", packetNumbers: [4, 5], totalBytes: 1_200,
+                startTime: 0, endTime: 1, health: .warning, healthSummary: "Slow / Retries",
+                plainEnglishNarrative: "Slow", isEncrypted: true, isPlaintextRisk: false,
+                explainTopicKey: "HTTPS", displayFilter: "tcp.stream eq 1",
+                processName: "Slack", processPID: 200, appBundlePath: "/Applications/Slack.app",
+                retransmissionCount: 1
+            ),
+            ActivityStory(
+                id: "s3", title: "DNS Lookup → example.com", subtitle: "DNS",
+                protocolBadge: "DNS", packetNumbers: [6, 7], totalBytes: 200,
+                startTime: 0, endTime: 1, health: .normal, healthSummary: "Resolved",
+                plainEnglishNarrative: "OK", isEncrypted: false, isPlaintextRisk: false,
+                explainTopicKey: "DNS", displayFilter: "dns"
+            )
+        ]
+
+        let apps = grouper.groupByApp(from: stories)
+        #expect(apps.count == 3)
+        #expect(apps[0].appName == "Slack")
+        #expect(apps[0].problemCount == 1)
+        #expect(apps[1].appName == "Safari")
+        #expect(apps[2].appName == "System / Background")
+        #expect(apps[2].isSystemFallback)
+    }
+
+    @Test("FilterCompletionHelper extracts and replaces trailing Wireshark field tokens")
+    func testFilterCompletionTokenExtraction() {
+        let match1 = FilterCompletionHelper.extractTrailingToken(from: "tcp.flags.")
+        #expect(match1?.token == "tcp.flags.")
+
+        let match2 = FilterCompletionHelper.extractTrailingToken(from: "http && tcp.fl")
+        #expect(match2?.token == "tcp.fl")
+
+        let replaced = FilterCompletionHelper.replacingTrailingToken(in: "http && tcp.fl", with: "tcp.flags.reset")
+        #expect(replaced == "http && tcp.flags.reset")
+
+        #expect(FilterCompletionHelper.extractTrailingToken(from: "tcp.port == ") == nil)
+        #expect(FilterCompletionHelper.extractTrailingToken(from: "a") == nil)
+        #expect(FilterCompletionHelper.extractTrailingToken(from: "123") == nil)
+    }
+
+    @Test("ReportExporter generates anonymized Markdown reports and exports filtered pcapng via tshark")
+    func testIncidentReportAndFilteredExport() async throws {
+        let binaries = WiresharkToolchain.detect()
+        let tsharkURL = try #require(binaries.tsharkURL)
+
+        let srcURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("wirefish-export-src-\(UUID().uuidString).pcap")
+        let dstURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("wirefish-export-dst-\(UUID().uuidString).pcapng")
+        defer {
+            try? FileManager.default.removeItem(at: srcURL)
+            try? FileManager.default.removeItem(at: dstURL)
+        }
+
+        try DemoPcapGenerator.generateDemoCapture(at: srcURL)
+        try await ReportExporter.exportCapture(
+            tsharkURL: tsharkURL,
+            sourceURL: srcURL,
+            destinationURL: dstURL,
+            displayFilter: "http"
+        )
+
+        let exportedPackets = try await TsharkFieldExtractor.extractFile(tsharkURL: tsharkURL, fileURL: dstURL)
+        #expect(exportedPackets.count == 2)
+
+        let engine = OfflineExplanationEngine()
+        let story = ActivityStory(
+            id: "tcp:1", title: "192.168.1.24 → 2001:4450:4f26:f000::1", subtitle: "HTTP · 2 packets",
+            protocolBadge: "HTTP", packetNumbers: [exportedPackets[0].number, exportedPackets[1].number],
+            totalBytes: 300, startTime: 0.1, endTime: 0.2,
+            health: .caution, healthSummary: "Unencrypted",
+            plainEnglishNarrative: "Sent plaintext request from 192.168.1.24 to 2001:4450:4f26:f000::1.",
+            isEncrypted: false, isPlaintextRisk: true, explainTopicKey: "HTTP",
+            displayFilter: "http"
+        )
+        let report = ReportExporter.generateIncidentReport(
+            story: story,
+            packets: exportedPackets,
+            explanation: engine.explain(story: story),
+            anonymizeIPs: true
+        )
+
+        #expect(report.contains("# Wirefish Incident Report:"))
+        #expect(!report.contains("192.168.1.24"))
+        #expect(!report.contains("2001:4450:4f26:f000::1"))
+        #expect(report.contains("192.0.2."))
+        #expect(report.contains("2001:db8::"))
+    }
+
+    @Test("SuspiciousActivityDetector detects plaintext credentials without leaking secrets")
+    func testPlaintextCredentialsAlert() {
+        var detector = SuspiciousActivityDetector()
+        let settings = AlertSettings(isEnabled: true, sensitivity: .quiet, playSound: true)
+        let pkt = PacketSummary(
+            number: 1,
+            timeRelative: 1.0,
+            source: "192.168.1.10",
+            destination: "203.0.113.20",
+            protocolName: "HTTP",
+            length: 250,
+            info: "POST /login HTTP/1.1",
+            sourcePort: 54000,
+            destinationPort: 80,
+            httpMethod: "POST",
+            httpHost: "legacy.example.com",
+            httpURI: "/login",
+            hasHTTPAuthorization: true,
+            severity: .caution,
+            category: .web,
+            humanSummary: "Unencrypted web request: POST legacy.example.com/login"
+        )
+
+        let (newAlerts, allAlerts) = detector.ingest(packets: [pkt], localContext: .empty, settings: settings)
+        #expect(newAlerts.count == 1)
+        #expect(allAlerts.count == 1)
+        #expect(newAlerts[0].rule == .plaintextCredentials)
+        #expect(newAlerts[0].severity == .high)
+        #expect(settings.playSound == true)
+
+        let engine = OfflineExplanationEngine()
+        let exp = engine.explain(alert: newAlerts[0])
+        #expect(exp.contextualDetails.contains("Common benign cause:"))
+    }
+
+    @Test("SuspiciousActivityDetector detects ARP spoofing when gateway MAC changes")
+    func testARPSpoofingGatewayMACChange() {
+        var detector = SuspiciousActivityDetector()
+        let context = LocalNetworkContext(localAddresses: ["192.168.1.10"], gatewayAddresses: ["192.168.1.1"])
+        let settings = AlertSettings()
+
+        let legit = PacketSummary(
+            number: 1, timeRelative: 0.1, source: "aa:bb:cc:dd:ee:01", destination: "Broadcast",
+            protocolName: "ARP", length: 42, info: "192.168.1.1 is at aa:bb:cc:dd:ee:01",
+            arpSrcIP: "192.168.1.1", arpSrcMAC: "aa:bb:cc:dd:ee:01",
+            severity: .normal, category: .local, humanSummary: "ARP reply"
+        )
+        let spoof = PacketSummary(
+            number: 2, timeRelative: 1.5, source: "de:ad:be:ef:00:02", destination: "Broadcast",
+            protocolName: "ARP", length: 42, info: "192.168.1.1 is at de:ad:be:ef:00:02",
+            arpSrcIP: "192.168.1.1", arpSrcMAC: "de:ad:be:ef:00:02",
+            severity: .normal, category: .local, humanSummary: "ARP reply"
+        )
+
+        let (first, _) = detector.ingest(packets: [legit], localContext: context, settings: settings)
+        #expect(first.isEmpty)
+
+        let (second, _) = detector.ingest(packets: [spoof], localContext: context, settings: settings)
+        #expect(second.count == 1)
+        #expect(second[0].rule == .arpSpoofing)
+        #expect(second[0].severity == .high)
+    }
+
+    @Test("SuspiciousActivityDetector detects port scans and applies cooldown deduplication")
+    func testPortScanDetectionAndCooldown() {
+        var detector = SuspiciousActivityDetector()
+        let settings = AlertSettings()
+
+        let burst1 = (1...8).map { i in
+            PacketSummary(
+                number: i, timeRelative: Double(i) * 0.5,
+                source: "192.168.1.99", destination: "192.168.1.10",
+                protocolName: "TCP", length: 54, info: "SYN",
+                sourcePort: 40000 + i, destinationPort: 1000 + i,
+                tcpFlags: "··········S·", severity: .normal, category: .other, humanSummary: "SYN"
+            )
+        }
+        let (new1, all1) = detector.ingest(packets: burst1, localContext: .empty, settings: settings)
+        #expect(new1.count == 1)
+        #expect(new1[0].rule == .portScan)
+        #expect(all1[0].occurrenceCount == 1)
+
+        // Repeat scan within 60s cooldown should deduplicate and bump occurrenceCount.
+        let burst2 = PacketSummary(
+            number: 9, timeRelative: 5.0,
+            source: "192.168.1.99", destination: "192.168.1.10",
+            protocolName: "TCP", length: 54, info: "SYN",
+            sourcePort: 40099, destinationPort: 1099,
+            tcpFlags: "··········S·", severity: .normal, category: .other, humanSummary: "SYN"
+        )
+        let (new2, all2) = detector.ingest(packets: [burst2], localContext: .empty, settings: settings)
+        #expect(new2.isEmpty)
+        #expect(all2[0].occurrenceCount == 2)
+    }
+
+    @Test("SuspiciousActivityDetector detects suspicious DNS and direct-to-IP connections")
+    func testSuspiciousDNSAndDirectIPAlerts() {
+        var detector = SuspiciousActivityDetector()
+        let context = LocalNetworkContext(localAddresses: ["192.168.1.10"], gatewayAddresses: ["192.168.1.1"])
+        let settings = AlertSettings(isEnabled: true, sensitivity: .balanced)
+
+        let longLabel = String(repeating: "a", count: 55) + ".example.com"
+        let longDNSPkt = PacketSummary(
+            number: 1, timeRelative: 1.0, source: "192.168.1.10", destination: "192.168.1.1",
+            protocolName: "DNS", length: 120, info: "Standard query",
+            dnsQuery: longLabel, severity: .normal, category: .dns, humanSummary: "DNS query"
+        )
+
+        let nxPackets = (1...10).map { i in
+            PacketSummary(
+                number: 10 + i, timeRelative: 2.0 + Double(i) * 0.2,
+                source: "192.168.1.1", destination: "192.168.1.10",
+                protocolName: "DNS", length: 90, info: "NXDOMAIN",
+                dnsQuery: "missing-\(i).invalid", dnsRcode: 3,
+                severity: .error, category: .dns, humanSummary: "NXDOMAIN"
+            )
+        }
+
+        let directIPPkt = PacketSummary(
+            number: 30, timeRelative: 3.0, source: "192.168.1.10", destination: "198.51.100.77",
+            protocolName: "TCP", length: 60, info: "SYN",
+            sourcePort: 51000, destinationPort: 4444, tcpFlags: "··········S·",
+            severity: .normal, category: .other, humanSummary: "SYN", processName: "mystery"
+        )
+
+        let (alerts, _) = detector.ingest(
+            packets: [longDNSPkt] + nxPackets + [directIPPkt],
+            localContext: context,
+            settings: settings
+        )
+        let hasLongDNS = alerts.contains { $0.rule == .suspiciousDNS && $0.title.contains("long DNS") }
+        let hasNXBurst = alerts.contains { $0.rule == .suspiciousDNS && $0.title.contains("failed DNS") }
+        let hasDirectIP = alerts.contains { $0.rule == .directIPConnection }
+
+        #expect(hasLongDNS)
+        #expect(hasNXBurst)
+        #expect(hasDirectIP)
+    }
+
+    @Test("Alert allowlist and sensitivity presets suppress unwanted notifications")
+    func testAlertAllowlistAndSensitivity() {
+        var detector = SuspiciousActivityDetector()
+        let trustedSettings = AlertSettings(
+            isEnabled: true,
+            sensitivity: .quiet,
+            playSound: false,
+            trustedApps: ["MyTrustedTool"]
+        )
+
+        let pkt = PacketSummary(
+            number: 1, timeRelative: 1.0, source: "192.168.1.10", destination: "203.0.113.5",
+            protocolName: "HTTP", length: 200, info: "POST /login",
+            sourcePort: 50000, destinationPort: 80,
+            httpMethod: "POST", httpHost: "dev.local", httpURI: "/login",
+            severity: .caution, category: .web, humanSummary: "POST",
+            processName: "MyTrustedTool"
+        )
+        let (newAlerts, _) = detector.ingest(packets: [pkt], localContext: .empty, settings: trustedSettings)
+        #expect(newAlerts.isEmpty)
+
+        #expect(AlertSensitivity.quiet.shouldNotifySystem(severity: .high) == true)
+        #expect(AlertSensitivity.quiet.shouldNotifySystem(severity: .medium) == false)
+        #expect(AlertSensitivity.balanced.shouldNotifySystem(severity: .medium) == true)
+        #expect(AlertSensitivity.balanced.shouldNotifySystem(severity: .low) == false)
+        #expect(AlertSensitivity.strict.shouldNotifySystem(severity: .low) == true)
+    }
 }

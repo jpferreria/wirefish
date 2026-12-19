@@ -211,6 +211,61 @@ public enum WiresharkToolchain {
         return nil
     }
 
+    public static func detectLocalNetworkContext() -> LocalNetworkContext {
+        let localIPs = fetchAllLocalIPAddresses()
+        var gateways = Set<String>()
+        if let v4gw = fetchDefaultGateway(ipv6: false) {
+            gateways.insert(normalizeAddress(v4gw))
+        }
+        if let v6gw = fetchDefaultGateway(ipv6: true) {
+            gateways.insert(normalizeAddress(v6gw))
+        }
+        return LocalNetworkContext(localAddresses: localIPs, gatewayAddresses: gateways)
+    }
+
+    static func normalizeAddress(_ raw: String) -> String {
+        LocalNetworkContext.normalize(raw)
+    }
+
+    private static func fetchDefaultGateway(ipv6: Bool) -> String? {
+        let url = URL(fileURLWithPath: "/sbin/route")
+        let args = ipv6 ? ["-n", "get", "-inet6", "default"] : ["-n", "get", "default"]
+        guard let output = runSync(executable: url, arguments: args) else {
+            return nil
+        }
+        for rawLine in output.split(whereSeparator: \.isNewline) {
+            let line = rawLine.trimmingCharacters(in: .whitespaces)
+            if line.hasPrefix("gateway:") {
+                let gw = line.dropFirst("gateway:".count).trimmingCharacters(in: .whitespaces)
+                if !gw.isEmpty && !gw.hasPrefix("link#") {
+                    return gw
+                }
+            }
+        }
+        return nil
+    }
+
+    private static func fetchAllLocalIPAddresses() -> Set<String> {
+        let url = URL(fileURLWithPath: "/sbin/ifconfig")
+        guard let output = runSync(executable: url, arguments: ["-a"]) else {
+            return []
+        }
+        var result = Set<String>()
+        for rawLine in output.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline) {
+            let trimmed = rawLine.trimmingCharacters(in: .whitespaces)
+            if trimmed.hasPrefix("inet ") || trimmed.hasPrefix("inet6 ") {
+                let parts = trimmed.split(separator: " ")
+                if parts.count >= 2 {
+                    let norm = normalizeAddress(String(parts[1]))
+                    if !norm.isEmpty {
+                        result.insert(norm)
+                    }
+                }
+            }
+        }
+        return result
+    }
+
     private static func fetchIPv4Addresses() -> [String: String] {
         let url = URL(fileURLWithPath: "/sbin/ifconfig")
         guard let output = runSync(executable: url, arguments: ["-a"]) else {

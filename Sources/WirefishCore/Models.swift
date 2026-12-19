@@ -198,6 +198,52 @@ public enum FilterPreset: String, Sendable, Hashable, CaseIterable, Identifiable
     }
 }
 
+/// Known local IPv4/IPv6 and default gateway addresses for human-friendly naming.
+public struct LocalNetworkContext: Sendable, Hashable {
+    public let localAddresses: Set<String>
+    public let gatewayAddresses: Set<String>
+
+    public static let empty = LocalNetworkContext(localAddresses: [], gatewayAddresses: [])
+
+    public init(localAddresses: Set<String>, gatewayAddresses: Set<String>) {
+        self.localAddresses = Set(localAddresses.map { Self.normalize($0) }.filter { !$0.isEmpty })
+        self.gatewayAddresses = Set(gatewayAddresses.map { Self.normalize($0) }.filter { !$0.isEmpty })
+    }
+
+    public func isLocalAddress(_ ip: String) -> Bool {
+        let norm = Self.normalize(ip)
+        return norm == "127.0.0.1" || norm == "::1" || localAddresses.contains(norm)
+    }
+
+    public func isGatewayAddress(_ ip: String) -> Bool {
+        let norm = Self.normalize(ip)
+        return gatewayAddresses.contains(norm)
+    }
+
+    public static func normalize(_ raw: String) -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if let pct = trimmed.firstIndex(of: "%") {
+            return String(trimmed[..<pct])
+        }
+        return trimmed
+    }
+}
+
+/// Process metadata resolved from `lsof` + `proc_pidpath` for native macOS app attribution.
+public struct ProcessInfoRecord: Sendable, Hashable {
+    public let pid: Int32
+    public let name: String
+    public let executablePath: String?
+    public let appBundlePath: String?
+
+    public init(pid: Int32, name: String, executablePath: String? = nil, appBundlePath: String? = nil) {
+        self.pid = pid
+        self.name = name
+        self.executablePath = executablePath
+        self.appBundlePath = appBundlePath
+    }
+}
+
 /// Summary row for a single captured packet, enriched for beginners.
 public struct PacketSummary: Sendable, Hashable, Identifiable {
     public var id: Int { number }
@@ -222,12 +268,21 @@ public struct PacketSummary: Sendable, Hashable, Identifiable {
     public let httpURI: String?
     public let httpStatusCode: Int?
     public let isRetransmission: Bool
+    public let isDuplicateAck: Bool
     public let expertSeverity: String?
+    public let ethSource: String?
+    public let ethSourceResolved: String?
+    public let ethDestinationResolved: String?
+    public let arpSrcIP: String?
+    public let arpSrcMAC: String?
+    public let hasHTTPAuthorization: Bool
     public let severity: PacketSeverity
     public let category: TrafficCategory
     public let humanSummary: String
     public let streamId: String?
     public let processName: String?
+    public let processPID: Int32?
+    public let appBundlePath: String?
 
     public init(
         number: Int,
@@ -251,12 +306,21 @@ public struct PacketSummary: Sendable, Hashable, Identifiable {
         httpURI: String? = nil,
         httpStatusCode: Int? = nil,
         isRetransmission: Bool = false,
+        isDuplicateAck: Bool = false,
         expertSeverity: String? = nil,
+        ethSource: String? = nil,
+        ethSourceResolved: String? = nil,
+        ethDestinationResolved: String? = nil,
+        arpSrcIP: String? = nil,
+        arpSrcMAC: String? = nil,
+        hasHTTPAuthorization: Bool = false,
         severity: PacketSeverity = .normal,
         category: TrafficCategory = .other,
         humanSummary: String,
         streamId: String? = nil,
-        processName: String? = nil
+        processName: String? = nil,
+        processPID: Int32? = nil,
+        appBundlePath: String? = nil
     ) {
         self.number = number
         self.timeRelative = timeRelative
@@ -279,18 +343,29 @@ public struct PacketSummary: Sendable, Hashable, Identifiable {
         self.httpURI = httpURI
         self.httpStatusCode = httpStatusCode
         self.isRetransmission = isRetransmission
+        self.isDuplicateAck = isDuplicateAck
         self.expertSeverity = expertSeverity
+        self.ethSource = ethSource
+        self.ethSourceResolved = ethSourceResolved
+        self.ethDestinationResolved = ethDestinationResolved
+        self.arpSrcIP = arpSrcIP
+        self.arpSrcMAC = arpSrcMAC
+        self.hasHTTPAuthorization = hasHTTPAuthorization
         self.severity = severity
         self.category = category
         self.humanSummary = humanSummary
         self.streamId = streamId
         self.processName = processName
+        self.processPID = processPID
+        self.appBundlePath = appBundlePath
     }
 
     public func withHostnames(
         resolvedSource: String,
         resolvedDestination: String,
-        processName: String? = nil
+        processName: String? = nil,
+        processPID: Int32? = nil,
+        appBundlePath: String? = nil
     ) -> PacketSummary {
         PacketSummary(
             number: number,
@@ -314,12 +389,21 @@ public struct PacketSummary: Sendable, Hashable, Identifiable {
             httpURI: httpURI,
             httpStatusCode: httpStatusCode,
             isRetransmission: isRetransmission,
+            isDuplicateAck: isDuplicateAck,
             expertSeverity: expertSeverity,
+            ethSource: ethSource,
+            ethSourceResolved: ethSourceResolved,
+            ethDestinationResolved: ethDestinationResolved,
+            arpSrcIP: arpSrcIP,
+            arpSrcMAC: arpSrcMAC,
+            hasHTTPAuthorization: hasHTTPAuthorization,
             severity: severity,
             category: category,
             humanSummary: humanSummary,
             streamId: streamId,
-            processName: processName ?? self.processName
+            processName: processName ?? self.processName,
+            processPID: processPID ?? self.processPID,
+            appBundlePath: appBundlePath ?? self.appBundlePath
         )
     }
 }
@@ -456,6 +540,13 @@ public struct ActivityStory: Sendable, Hashable, Identifiable {
     public let explainTopicKey: String
     public let displayFilter: String
     public let processName: String?
+    public let processPID: Int32?
+    public let appBundlePath: String?
+    public let retransmissionCount: Int
+    public let duplicateAckCount: Int
+    public let resetCount: Int
+    public let dnsErrorCount: Int
+    public let httpErrorCount: Int
 
     public init(
         id: String,
@@ -473,7 +564,14 @@ public struct ActivityStory: Sendable, Hashable, Identifiable {
         isPlaintextRisk: Bool,
         explainTopicKey: String,
         displayFilter: String,
-        processName: String? = nil
+        processName: String? = nil,
+        processPID: Int32? = nil,
+        appBundlePath: String? = nil,
+        retransmissionCount: Int = 0,
+        duplicateAckCount: Int = 0,
+        resetCount: Int = 0,
+        dnsErrorCount: Int = 0,
+        httpErrorCount: Int = 0
     ) {
         self.id = id
         self.title = title
@@ -491,10 +589,61 @@ public struct ActivityStory: Sendable, Hashable, Identifiable {
         self.explainTopicKey = explainTopicKey
         self.displayFilter = displayFilter
         self.processName = processName
+        self.processPID = processPID
+        self.appBundlePath = appBundlePath
+        self.retransmissionCount = retransmissionCount
+        self.duplicateAckCount = duplicateAckCount
+        self.resetCount = resetCount
+        self.dnsErrorCount = dnsErrorCount
+        self.httpErrorCount = httpErrorCount
     }
 
     public var durationMilliseconds: Int {
         max(0, Int(((endTime - startTime) * 1000).rounded()))
+    }
+}
+
+/// Aggregated traffic summary for a single macOS app/process ("By App" view).
+public struct AppActivitySummary: Sendable, Hashable, Identifiable {
+    public let id: String
+    public let appName: String
+    public let appBundlePath: String?
+    public let processPID: Int32?
+    public let storyCount: Int
+    public let packetCount: Int
+    public let totalBytes: Int
+    public let problemCount: Int
+    public let unencryptedCount: Int
+    public let topDomains: [String]
+    public let worstHealth: PacketSeverity
+    public let isSystemFallback: Bool
+
+    public init(
+        id: String,
+        appName: String,
+        appBundlePath: String? = nil,
+        processPID: Int32? = nil,
+        storyCount: Int,
+        packetCount: Int,
+        totalBytes: Int,
+        problemCount: Int,
+        unencryptedCount: Int,
+        topDomains: [String],
+        worstHealth: PacketSeverity,
+        isSystemFallback: Bool
+    ) {
+        self.id = id
+        self.appName = appName
+        self.appBundlePath = appBundlePath
+        self.processPID = processPID
+        self.storyCount = storyCount
+        self.packetCount = packetCount
+        self.totalBytes = totalBytes
+        self.problemCount = problemCount
+        self.unencryptedCount = unencryptedCount
+        self.topDomains = topDomains
+        self.worstHealth = worstHealth
+        self.isSystemFallback = isSystemFallback
     }
 }
 
@@ -531,5 +680,256 @@ public struct ExplanationResult: Sendable, Hashable, Identifiable {
         self.wiresharkTerm = wiresharkTerm
         self.suggestedFilter = suggestedFilter
         self.providerName = providerName
+    }
+}
+
+// MARK: - Suspicious Network Activity & Notifications
+
+/// Severity tier for local suspicious network activity alerts.
+public enum AlertSeverity: String, Sendable, Hashable, Codable, CaseIterable, Comparable {
+    case low
+    case medium
+    case high
+
+    private var rank: Int {
+        switch self {
+        case .low: return 0
+        case .medium: return 1
+        case .high: return 2
+        }
+    }
+
+    public static func < (lhs: AlertSeverity, rhs: AlertSeverity) -> Bool {
+        lhs.rank < rhs.rank
+    }
+
+    public var badgeLabel: String {
+        switch self {
+        case .low: return "Heads Up"
+        case .medium: return "Suspicious"
+        case .high: return "High Risk"
+        }
+    }
+
+    public var packetSeverity: PacketSeverity {
+        switch self {
+        case .low: return .caution
+        case .medium: return .warning
+        case .high: return .error
+        }
+    }
+}
+
+/// Anti-noise notification sensitivity presets.
+public enum AlertSensitivity: String, Sendable, Hashable, Codable, CaseIterable, Identifiable {
+    case quiet
+    case balanced
+    case strict
+
+    public var id: String { rawValue }
+
+    public var title: String {
+        switch self {
+        case .quiet: return "Quiet"
+        case .balanced: return "Balanced"
+        case .strict: return "Strict"
+        }
+    }
+
+    public var subtitle: String {
+        switch self {
+        case .quiet: return "macOS banners for High-risk alerts only; Medium shows in the Alert Bell."
+        case .balanced: return "macOS banners for High & Medium alerts; Low shows in the Alert Bell."
+        case .strict: return "macOS banners and in-app alerts for every rule."
+        }
+    }
+
+    public func shouldNotifySystem(severity: AlertSeverity) -> Bool {
+        switch self {
+        case .quiet: return severity == .high
+        case .balanced: return severity >= .medium
+        case .strict: return true
+        }
+    }
+
+    public func shouldShowInApp(severity: AlertSeverity) -> Bool {
+        switch self {
+        case .quiet: return severity >= .medium
+        case .balanced, .strict: return true
+        }
+    }
+}
+
+/// Built-in offline suspicious activity detection rules.
+public enum AlertRuleID: String, Sendable, Hashable, Codable, CaseIterable, Identifiable {
+    case plaintextCredentials
+    case arpSpoofing
+    case portScan
+    case riskyLegacyPort
+    case directIPConnection
+    case suspiciousDNS
+    case backgroundUploadSpike
+    case externalPlaintextHTTP
+
+    public var id: String { rawValue }
+
+    public var title: String {
+        switch self {
+        case .plaintextCredentials: return "Plaintext Credentials / Sensitive HTTP"
+        case .arpSpoofing: return "Possible ARP Spoofing (Router Changed)"
+        case .portScan: return "Port Scan / Network Sweep"
+        case .riskyLegacyPort: return "Risky Legacy Remote Port"
+        case .directIPConnection: return "Direct-to-IP Connection"
+        case .suspiciousDNS: return "Suspicious DNS Pattern"
+        case .backgroundUploadSpike: return "Large Background Upload"
+        case .externalPlaintextHTTP: return "Unencrypted External HTTP"
+        }
+    }
+
+    public var defaultSeverity: AlertSeverity {
+        switch self {
+        case .plaintextCredentials, .arpSpoofing, .portScan, .riskyLegacyPort:
+            return .high
+        case .directIPConnection, .suspiciousDNS, .backgroundUploadSpike:
+            return .medium
+        case .externalPlaintextHTTP:
+            return .low
+        }
+    }
+
+    public var shortDescription: String {
+        switch self {
+        case .plaintextCredentials:
+            return "Unencrypted HTTP POST, Authorization header, or login URL sent off-device."
+        case .arpSpoofing:
+            return "Your router's IP address answered from a different hardware MAC address mid-capture."
+        case .portScan:
+            return "A device probed 8+ distinct ports or LAN IPs within 10 seconds."
+        case .riskyLegacyPort:
+            return "Unencrypted Telnet (23), FTP (21), or external SMB (445) traffic detected."
+        case .directIPConnection:
+            return "Outbound connection straight to a public IP with no prior DNS lookup or TLS domain name."
+        case .suspiciousDNS:
+            return "Long DNS label (>50 chars) or burst of 10+ failed NXDOMAIN lookups in 30 seconds."
+        case .backgroundUploadSpike:
+            return "A non-browser app uploaded more than 5 MB to an external host within 30 seconds."
+        case .externalPlaintextHTTP:
+            return "Regular unencrypted HTTP web traffic to an external host."
+        }
+    }
+
+    public var falsePositiveHint: String {
+        switch self {
+        case .plaintextCredentials:
+            return "Internal test dashboards or captive Wi-Fi login portals sometimes use plain HTTP."
+        case .arpSpoofing:
+            return "Dual-band mesh routers or Wi-Fi failover hardware occasionally switch MAC addresses."
+        case .portScan:
+            return "Network discovery apps, VPN clients, or developer tools checking local services can look like scans."
+        case .riskyLegacyPort:
+            return "Older hardware controllers or legacy FTP file mirrors still use these ports."
+        case .directIPConnection:
+            return "VPN endpoints, game servers, cached DNS entries (looked up before capture started), or NTP/DoT servers often connect by IP."
+        case .suspiciousDNS:
+            return "Some CDNs, spam filters, or security scanners generate long labels or frequent NXDOMAIN queries."
+        case .backgroundUploadSpike:
+            return "Cloud backups (iCloud, Dropbox), Docker pushes, or git/Xcode uploads are normal if you recognize the app."
+        case .externalPlaintextHTTP:
+            return "OS connectivity checks, package mirrors, or RSS feeds sometimes still fetch over plain HTTP."
+        }
+    }
+}
+
+/// Persisted user preferences for suspicious activity alerts and macOS notifications.
+public struct AlertSettings: Sendable, Hashable, Codable {
+    public var isEnabled: Bool
+    public var sensitivity: AlertSensitivity
+    public var playSound: Bool
+    public var disabledRules: Set<AlertRuleID>
+    public var trustedApps: Set<String>
+    public var trustedHosts: Set<String>
+
+    public init(
+        isEnabled: Bool = true,
+        sensitivity: AlertSensitivity = .quiet,
+        playSound: Bool = true,
+        disabledRules: Set<AlertRuleID> = [],
+        trustedApps: Set<String> = [],
+        trustedHosts: Set<String> = []
+    ) {
+        self.isEnabled = isEnabled
+        self.sensitivity = sensitivity
+        self.playSound = playSound
+        self.disabledRules = disabledRules
+        self.trustedApps = trustedApps
+        self.trustedHosts = trustedHosts
+    }
+
+    public func shouldNotifySystem(severity: AlertSeverity) -> Bool {
+        isEnabled && sensitivity.shouldNotifySystem(severity: severity)
+    }
+
+    public func shouldShowInApp(severity: AlertSeverity) -> Bool {
+        isEnabled && sensitivity.shouldShowInApp(severity: severity)
+    }
+
+    public func isRuleEnabled(_ rule: AlertRuleID) -> Bool {
+        isEnabled && !disabledRules.contains(rule)
+    }
+}
+
+/// A detected suspicious network event surfaced in the Alert Bell, Toast Banner, and macOS Notification Center.
+public struct SecurityAlert: Sendable, Hashable, Identifiable {
+    public let id: UUID
+    public let dedupeKey: String
+    public let rule: AlertRuleID
+    public let severity: AlertSeverity
+    public let title: String
+    public let summary: String
+    public let details: String
+    public let falsePositiveNote: String
+    public let timestamp: Date
+    public let source: String
+    public let destination: String
+    public let processName: String?
+    public let packetNumbers: [Int]
+    public let displayFilter: String
+    public var occurrenceCount: Int
+    public var isRead: Bool
+
+    public init(
+        id: UUID = UUID(),
+        dedupeKey: String,
+        rule: AlertRuleID,
+        severity: AlertSeverity,
+        title: String,
+        summary: String,
+        details: String,
+        falsePositiveNote: String,
+        timestamp: Date = Date(),
+        source: String,
+        destination: String,
+        processName: String? = nil,
+        packetNumbers: [Int],
+        displayFilter: String,
+        occurrenceCount: Int = 1,
+        isRead: Bool = false
+    ) {
+        self.id = id
+        self.dedupeKey = dedupeKey
+        self.rule = rule
+        self.severity = severity
+        self.title = title
+        self.summary = summary
+        self.details = details
+        self.falsePositiveNote = falsePositiveNote
+        self.timestamp = timestamp
+        self.source = source
+        self.destination = destination
+        self.processName = processName
+        self.packetNumbers = packetNumbers
+        self.displayFilter = displayFilter
+        self.occurrenceCount = occurrenceCount
+        self.isRead = isRead
     }
 }

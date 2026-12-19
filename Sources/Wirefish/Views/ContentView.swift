@@ -18,6 +18,9 @@ struct ContentView: View {
         .sheet(isPresented: $state.showSetupSheet) {
             SetupSheetView(state: state)
         }
+        .sheet(isPresented: $state.showAlertSettingsSheet) {
+            AlertSettingsSheet(state: state)
+        }
         .sheet(item: Binding(
             get: { state.followStreamResult.map { FollowStreamWrapper(result: $0) } },
             set: { if $0 == nil { state.followStreamResult = nil } }
@@ -45,6 +48,17 @@ struct ContentView: View {
                 .background(Color.orange.opacity(0.14))
             }
 
+            if let toast = state.activeToastAlert {
+                AlertToastBanner(
+                    alert: toast,
+                    onInspect: { state.inspectAlert(toast) },
+                    onTrust: { state.trustAppOrHost(for: toast) },
+                    onDismiss: { state.dismissActiveToast() },
+                    makeExplanation: { state.explain(alert: toast) },
+                    onApplyFilter: { state.applySuggestedFilter($0) }
+                )
+            }
+
             FilterBarView(state: state)
             Divider()
 
@@ -55,6 +69,8 @@ struct ContentView: View {
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
                     } else if state.viewMode == .stories {
                         ActivityStoriesView(state: state)
+                    } else if state.viewMode == .apps {
+                        AppsActivityView(state: state)
                     } else {
                         PacketListView(state: state)
                     }
@@ -156,18 +172,69 @@ struct ContentView: View {
                     }
                 }
                 .pickerStyle(.segmented)
-                .frame(width: 240)
+                .frame(width: 310)
             }
         }
 
         ToolbarItemGroup(placement: .primaryAction) {
             if state.hasSession {
+                Menu {
+                    Button {
+                        state.presentSaveCapturePanel(filteredOnly: false)
+                    } label: {
+                        Label("Save Full Capture (.pcapng)…", systemImage: "externaldrive.badge.plus")
+                    }
+                    Button {
+                        state.presentSaveCapturePanel(filteredOnly: true)
+                    } label: {
+                        Label("Export Filtered Capture (.pcapng)…", systemImage: "line.3.horizontal.decrease.circle")
+                    }
+                    if let story = state.selectedStory {
+                        Divider()
+                        Button {
+                            state.copyIncidentReport(for: story, anonymizeIPs: false)
+                        } label: {
+                            Label("Copy Selected Incident Report", systemImage: "doc.on.doc")
+                        }
+                        Button {
+                            state.copyIncidentReport(for: story, anonymizeIPs: true)
+                        } label: {
+                            Label("Copy Anonymized Report (Hide IPs)", systemImage: "eye.slash")
+                        }
+                    }
+                } label: {
+                    Label("Export", systemImage: "square.and.arrow.up")
+                }
+                .help("Save .pcapng capture or copy incident report")
+
                 Button {
                     state.showProFilterBar.toggle()
                 } label: {
                     Label("Pro Filter", systemImage: "terminal")
                 }
                 .help("Toggle raw Wireshark display filter bar")
+            }
+
+            Button {
+                state.showAlertsPopover.toggle()
+            } label: {
+                ZStack(alignment: .topTrailing) {
+                    Image(systemName: state.unreadAlertCount > 0 ? "bell.badge.fill" : "bell")
+                        .foregroundStyle(state.highestUnreadAlertSeverity?.color ?? .primary)
+                    if state.unreadAlertCount > 0 {
+                        Text("\(min(99, state.unreadAlertCount))")
+                            .font(.system(size: 9, weight: .bold))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 4)
+                            .padding(.vertical, 1)
+                            .background((state.highestUnreadAlertSeverity ?? .high).color, in: Capsule())
+                            .offset(x: 8, y: -6)
+                    }
+                }
+            }
+            .help("Suspicious activity alerts")
+            .popover(isPresented: $state.showAlertsPopover, arrowEdge: .bottom) {
+                AlertsCenterView(state: state)
             }
 
             Button {

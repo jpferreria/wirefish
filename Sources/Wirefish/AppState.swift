@@ -6,6 +6,7 @@ import WirefishCore
 
 public enum WirefishViewMode: String, CaseIterable, Identifiable {
     case stories = "Activity Stories"
+    case apps = "By App"
     case packets = "Packet List"
 
     public var id: String { rawValue }
@@ -16,6 +17,7 @@ public enum WirefishViewMode: String, CaseIterable, Identifiable {
 final class AppState {
     // Environment & Services
     var binaries = WiresharkToolchain.detect()
+    var localNetworkContext = WiresharkToolchain.detectLocalNetworkContext()
     var interfaces: [NetworkInterface] = []
     var selectedInterfaceID: String?
     var showAllInterfaces = false
@@ -23,8 +25,11 @@ final class AppState {
     private let explainer = OfflineExplanationEngine()
     private let grouper = FlowGrouper()
     private let captureManager = LiveCaptureManager()
+    private var detector = SuspiciousActivityDetector()
+    let notificationService = NotificationService()
     private var sharkd: SharkdClient?
     private var sharkdLoadedFileURL: URL?
+    private static let alertSettingsDefaultsKey = "wirefish.alertSettings"
 
     // Session & Capture State
     var hasSession = false
@@ -39,16 +44,18 @@ final class AppState {
     var rawPackets: [PacketSummary] = []
     var packets: [PacketSummary] = []
     var stories: [ActivityStory] = []
-    private var processByPort: [Int: String] = [:]
+    private var processInfoByPort: [Int: ProcessInfoRecord] = [:]
 
     // Filtering & Navigation
     var viewMode: WirefishViewMode = .stories
     var activePreset: FilterPreset = .all
     var searchText = ""
+    var selectedAppFilter: String?
     var showProFilterBar = false
     var proDisplayFilter = ""
     var proFilterValidationError: String?
     var proFilteredPacketNumbers: Set<Int>?
+    var proFilterCompletions: [SharkdCompletionField] = []
 
     // Selection & Inspector
     var selectedStoryID: String?
@@ -59,13 +66,30 @@ final class AppState {
 
     // Sheets & Popovers
     var showSetupSheet = false
+    var showAlertsPopover = false
+    var showAlertSettingsSheet = false
     var followStreamResult: FollowStreamResult?
     var followStreamError: String?
+
+    // Security Alerts & Notifications
+    var alertSettings = AlertSettings()
+    var alerts: [SecurityAlert] = []
+    var activeToastAlert: SecurityAlert?
 
     private var liveTask: Task<Void, Never>?
     private var processPollTask: Task<Void, Never>?
     private var detailTask: Task<Void, Never>?
     private var filterDebounceTask: Task<Void, Never>?
+    private var completionDebounceTask: Task<Void, Never>?
+    private var toastDismissTask: Task<Void, Never>?
+
+    var unreadAlertCount: Int {
+        alerts.count(where: { !$0.isRead })
+    }
+
+    var highestUnreadAlertSeverity: AlertSeverity? {
+        alerts.filter { !$0.isRead }.map(\.severity).max()
+    }
 
     var selectedInterface: NetworkInterface? {
         interfaces.first(where: { $0.id == selectedInterfaceID }) ?? interfaces.first
@@ -94,6 +118,10 @@ final class AppState {
             if let allowed = proFilteredPacketNumbers, !allowed.contains(packet.number) {
                 return false
             }
+            if let appFilter = selectedAppFilter {
+                let effectiveName = packet.processName?.isEmpty == false ? packet.processName! : "System / Background"
+                if effectiveName != appFilter { return false }
+            }
             guard activePreset.matches(packet) else { return false }
             let q = searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
             if q.isEmpty { return true }
@@ -115,6 +143,30 @@ final class AppState {
         }
     }
 
+    var appSummaries: [AppActivitySummary] {
+        let baseStories = stories.filter { story in
+            if let allowed = proFilteredPacketNumbers,
+               !story.packetNumbers.contains(where: { allowed.contains($0) }) {
+                return false
+            }
+            let matchingPreset = packets.contains { pkt in
+                story.packetNumbers.contains(pkt.number) && activePreset.matches(pkt)
+            }
+            guard matchingPreset else { return false }
+            let q = searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            if q.isEmpty { return true }
+            return story.title.lowercased().contains(q)
+                || story.plainEnglishNarrative.lowercased().contains(q)
+                || (story.processName?.lowercased().contains(q) ?? false)
+        }
+        return grouper.groupByApp(from: baseStories)
+    }
+
+    func filterByApp(_ appName: String) {
+        selectedAppFilter = appName
+        viewMode = .stories
+    }
+
     func presetCount(_ preset: FilterPreset) -> Int {
         packets.count(where: { preset.matches($0) })
     }
@@ -129,12 +181,18 @@ final class AppState {
     // MARK: - Lifecycle
 
     func bootstrap() {
+        loadAlertSettings()
+        notificationService.onSelectAlert = { [weak self] alertID in
+            guard let self, let alert = self.alerts.first(where: { $0.id == alertID }) else { return }
+            self.inspectAlert(alert)
+        }
         refreshEnvironment()
     }
 
     func refreshEnvironment() {
         let detected = WiresharkToolchain.detect()
         self.binaries = detected
+        self.localNetworkContext = WiresharkToolchain.detectLocalNetworkContext()
         let list = WiresharkToolchain.listInterfaces(binaries: detected)
         self.interfaces = list
         if selectedInterfaceID == nil || !list.contains(where: { $0.id == selectedInterfaceID }) {
@@ -159,9 +217,15 @@ final class AppState {
         sharkdLoadedFileURL = nil
         activePreset = .all
         searchText = ""
+        selectedAppFilter = nil
         proDisplayFilter = ""
         proFilteredPacketNumbers = nil
         proFilterValidationError = nil
+        proFilterCompletions = []
+        alerts = []
+        activeToastAlert = nil
+        toastDismissTask?.cancel()
+        detector.reset()
         errorBanner = nil
     }
 
@@ -216,6 +280,15 @@ final class AppState {
             let extracted = try await TsharkFieldExtractor.extractFile(tsharkURL: tsharkURL, fileURL: url)
             rawPackets = extracted
             rebuildEnrichedState()
+            // Populate Alert Bell silently for offline/demo files (no macOS notification banners).
+            detector.reset()
+            let (_, offlineAlerts) = detector.ingest(
+                packets: packets,
+                localContext: localNetworkContext,
+                settings: alertSettings
+            )
+            alerts = offlineAlerts
+            activeToastAlert = nil
             if let sharkd {
                 try await sharkd.load(fileURL: url)
                 sharkdLoadedFileURL = url
@@ -264,6 +337,16 @@ final class AppState {
         selectedPacketDetail = nil
         sharkdLoadedFileURL = nil
         proFilteredPacketNumbers = nil
+        alerts = []
+        activeToastAlert = nil
+        toastDismissTask?.cancel()
+        detector.reset()
+
+        if alertSettings.isEnabled {
+            Task {
+                _ = await notificationService.requestAuthorizationIfNeeded()
+            }
+        }
 
         do {
             let (fileURL, stream) = try await captureManager.startLiveCapture(interface: iface, binaries: binaries)
@@ -272,9 +355,9 @@ final class AppState {
 
             processPollTask = Task { [weak self] in
                 while !Task.isCancelled {
-                    let snapshot = await ProcessAttribution.snapshotProcessByPort()
+                    let snapshot = await ProcessAttribution.snapshotProcessInfoByPort()
                     await MainActor.run {
-                        self?.processByPort = snapshot
+                        self?.processInfoByPort = snapshot
                     }
                     try? await Task.sleep(for: .seconds(2))
                 }
@@ -320,17 +403,43 @@ final class AppState {
     }
 
     private func appendLiveBatch(_ batch: [PacketSummary]) {
+        let previousCount = rawPackets.count
         rawPackets.append(contentsOf: batch)
+        var dropped = 0
         // Keep up to 10,000 live packets in memory for smooth UI responsiveness.
         if rawPackets.count > 10_000 {
-            rawPackets.removeFirst(rawPackets.count - 10_000)
+            dropped = rawPackets.count - 10_000
+            rawPackets.removeFirst(dropped)
         }
         rebuildEnrichedState()
+
+        // Evaluate only the newly appended packets so earlier packets aren't double-counted.
+        let newSliceStart = max(0, previousCount - dropped)
+        if newSliceStart < packets.count {
+            let newEnriched = Array(packets[newSliceStart...])
+            let (newAlerts, allAlerts) = detector.ingest(
+                packets: newEnriched,
+                localContext: localNetworkContext,
+                settings: alertSettings
+            )
+            alerts = allAlerts
+            for alert in newAlerts {
+                showToast(for: alert)
+                if alertSettings.shouldNotifySystem(severity: alert.severity) {
+                    notificationService.sendNotification(for: alert, playSound: alertSettings.playSound)
+                }
+            }
+        }
+
         statusMessage = "Capturing · \(packets.count) packets"
     }
 
     private func rebuildEnrichedState() {
-        packets = grouper.enrich(packets: rawPackets, processByPort: processByPort)
+        packets = grouper.enrich(
+            packets: rawPackets,
+            processInfoByPort: processInfoByPort,
+            localContext: localNetworkContext
+        )
         stories = grouper.groupStories(from: packets)
     }
 
@@ -385,12 +494,28 @@ final class AppState {
     func updateProDisplayFilter(_ text: String) {
         proDisplayFilter = text
         filterDebounceTask?.cancel()
+        completionDebounceTask?.cancel()
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
 
         if trimmed.isEmpty {
             proFilterValidationError = nil
             proFilteredPacketNumbers = nil
+            proFilterCompletions = []
             return
+        }
+
+        if let tokenMatch = FilterCompletionHelper.extractTrailingToken(from: text) {
+            let token = tokenMatch.token
+            completionDebounceTask = Task {
+                try? await Task.sleep(for: .milliseconds(160))
+                guard !Task.isCancelled, let sharkd else { return }
+                if let results = try? await sharkd.completeField(token), !Task.isCancelled {
+                    let filtered = results.filter { $0.field != token }
+                    proFilterCompletions = Array(filtered.prefix(8))
+                }
+            }
+        } else {
+            proFilterCompletions = []
         }
 
         filterDebounceTask = Task {
@@ -418,11 +543,92 @@ final class AppState {
         }
     }
 
+    func applyProFilterCompletion(_ field: SharkdCompletionField) {
+        let updated = FilterCompletionHelper.replacingTrailingToken(in: proDisplayFilter, with: field.field)
+        proFilterCompletions = []
+        updateProDisplayFilter(updated)
+    }
+
     func applySuggestedFilter(_ filter: String) {
         showProFilterBar = true
         activePreset = .all
         searchText = ""
+        selectedAppFilter = nil
+        proFilterCompletions = []
         updateProDisplayFilter(filter)
+    }
+
+    // MARK: - Export & Incident Reports
+
+    func presentSaveCapturePanel(filteredOnly: Bool) {
+        guard let sourceURL = activeFileURL else { return }
+        let filter: String?
+        if filteredOnly {
+            let pro = proDisplayFilter.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !pro.isEmpty {
+                filter = pro
+            } else if activePreset != .all {
+                filter = activePreset.displayFilter
+            } else {
+                filter = nil
+            }
+        } else {
+            filter = nil
+        }
+        let defaultName = filteredOnly ? "wirefish-filtered.pcapng" : "wirefish-capture.pcapng"
+        runSaveCapturePanel(sourceURL: sourceURL, suggestedName: defaultName, displayFilter: filter)
+    }
+
+    func exportStoryCapture(_ story: ActivityStory) {
+        guard let sourceURL = activeFileURL else { return }
+        let safeTitle = story.protocolBadge.lowercased().replacingOccurrences(of: " ", with: "-")
+        runSaveCapturePanel(
+            sourceURL: sourceURL,
+            suggestedName: "wirefish-\(safeTitle).pcapng",
+            displayFilter: story.displayFilter
+        )
+    }
+
+    private func runSaveCapturePanel(sourceURL: URL, suggestedName: String, displayFilter: String?) {
+        guard let tsharkURL = binaries.tsharkURL else {
+            errorBanner = "Wireshark's `tshark` tool is required to export `.pcapng` files."
+            return
+        }
+        let panel = NSSavePanel()
+        panel.title = displayFilter == nil ? "Save Capture File" : "Export Filtered Capture"
+        panel.nameFieldStringValue = suggestedName
+        if let pcapng = UTType(filenameExtension: "pcapng") {
+            panel.allowedContentTypes = [pcapng]
+        }
+
+        if panel.runModal() == .OK, let destURL = panel.url {
+            Task {
+                do {
+                    try await ReportExporter.exportCapture(
+                        tsharkURL: tsharkURL,
+                        sourceURL: sourceURL,
+                        destinationURL: destURL,
+                        displayFilter: displayFilter
+                    )
+                    statusMessage = "Exported \(destURL.lastPathComponent)"
+                } catch {
+                    errorBanner = error.localizedDescription
+                }
+            }
+        }
+    }
+
+    func copyIncidentReport(for story: ActivityStory, anonymizeIPs: Bool) {
+        let explanation = explain(story: story)
+        let markdown = ReportExporter.generateIncidentReport(
+            story: story,
+            packets: packets,
+            explanation: explanation,
+            anonymizeIPs: anonymizeIPs
+        )
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(markdown, forType: .string)
+        statusMessage = anonymizeIPs ? "Copied anonymized incident report" : "Copied plain-English incident report"
     }
 
     // MARK: - Follow Stream
@@ -460,5 +666,109 @@ final class AppState {
 
     func explain(port: Int) -> ExplanationResult {
         explainer.explain(port: port)
+    }
+
+    func explain(alert: SecurityAlert) -> ExplanationResult {
+        explainer.explain(alert: alert)
+    }
+
+    // MARK: - Alert Settings & Actions
+
+    func loadAlertSettings() {
+        guard let data = UserDefaults.standard.data(forKey: Self.alertSettingsDefaultsKey),
+              let decoded = try? JSONDecoder().decode(AlertSettings.self, from: data) else {
+            return
+        }
+        alertSettings = decoded
+    }
+
+    func saveAlertSettings() {
+        notificationService.playSoundForForeground = alertSettings.playSound
+        if let data = try? JSONEncoder().encode(alertSettings) {
+            UserDefaults.standard.set(data, forKey: Self.alertSettingsDefaultsKey)
+        }
+    }
+
+    func showToast(for alert: SecurityAlert) {
+        activeToastAlert = alert
+        toastDismissTask?.cancel()
+        toastDismissTask = Task {
+            try? await Task.sleep(for: .seconds(8))
+            if !Task.isCancelled && activeToastAlert?.id == alert.id {
+                activeToastAlert = nil
+            }
+        }
+    }
+
+    func dismissActiveToast() {
+        toastDismissTask?.cancel()
+        activeToastAlert = nil
+    }
+
+    func inspectAlert(_ alert: SecurityAlert) {
+        if let idx = alerts.firstIndex(where: { $0.id == alert.id }) {
+            alerts[idx].isRead = true
+        }
+        if activeToastAlert?.id == alert.id {
+            dismissActiveToast()
+        }
+        if let firstFrame = alert.packetNumbers.first,
+           let pkt = packets.first(where: { $0.number == firstFrame }) {
+            viewMode = .stories
+            selectPacket(pkt)
+        }
+        if !alert.displayFilter.isEmpty {
+            applySuggestedFilter(alert.displayFilter)
+        }
+    }
+
+    func trustAppOrHost(for alert: SecurityAlert) {
+        if let proc = alert.processName, !proc.isEmpty {
+            alertSettings.trustedApps.insert(proc)
+            alerts.removeAll { $0.processName == proc }
+            statusMessage = "Trusted app: \(proc)"
+        } else {
+            let target = alert.destination.isEmpty ? alert.source : alert.destination
+            alertSettings.trustedHosts.insert(target)
+            alerts.removeAll { $0.destination == target || $0.source == target }
+            statusMessage = "Trusted host: \(target)"
+        }
+        if activeToastAlert?.id == alert.id {
+            dismissActiveToast()
+        }
+        saveAlertSettings()
+    }
+
+    func markAllAlertsRead() {
+        for idx in alerts.indices {
+            alerts[idx].isRead = true
+        }
+    }
+
+    func clearAlerts() {
+        alerts.removeAll()
+        dismissActiveToast()
+        detector.reset()
+    }
+
+    func sendTestAlertNotification() {
+        saveAlertSettings()
+        notificationService.sendTestNotification(playSound: alertSettings.playSound)
+        let testAlert = SecurityAlert(
+            dedupeKey: "test:\(UUID().uuidString)",
+            rule: .directIPConnection,
+            severity: .high,
+            title: "Test Security Alert",
+            summary: alertSettings.playSound
+                ? "Notifications with default sound are active for live captures."
+                : "Silent visual notifications are active for live captures.",
+            details: "This is a harmless test notification triggered from Alert Settings.",
+            falsePositiveNote: "No actual suspicious traffic occurred.",
+            source: "Your Mac",
+            destination: "Wirefish",
+            packetNumbers: [],
+            displayFilter: ""
+        )
+        showToast(for: testAlert)
     }
 }

@@ -34,6 +34,24 @@ struct FilterBarView: View {
                             .buttonStyle(.plain)
                             .help(preset.subtitle)
                         }
+
+                        if let appFilter = state.selectedAppFilter {
+                            HStack(spacing: 5) {
+                                Image(systemName: "app.fill")
+                                Text("App: \(appFilter)")
+                                Button {
+                                    state.selectedAppFilter = nil
+                                } label: {
+                                    Image(systemName: "xmark.circle.fill")
+                                }
+                                .buttonStyle(.plain)
+                            }
+                            .font(.caption.weight(.semibold))
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 5)
+                            .background(Color.purple.opacity(0.16), in: Capsule())
+                            .foregroundStyle(Color.purple)
+                        }
                     }
                 }
 
@@ -63,34 +81,68 @@ struct FilterBarView: View {
             }
 
             if state.showProFilterBar {
-                HStack(spacing: 8) {
-                    Label("Wireshark Filter", systemImage: "terminal")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(.secondary)
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack(spacing: 8) {
+                        Label("Wireshark Filter", systemImage: "terminal")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.secondary)
 
-                    TextField("e.g. tcp.port == 443 || dns.flags.rcode != 0", text: Binding(
-                        get: { state.proDisplayFilter },
-                        set: { state.updateProDisplayFilter($0) }
-                    ))
-                    .font(.system(.caption, design: .monospaced))
-                    .textFieldStyle(.roundedBorder)
+                        TextField("e.g. tcp.port == 443 || dns.flags.rcode != 0", text: Binding(
+                            get: { state.proDisplayFilter },
+                            set: { state.updateProDisplayFilter($0) }
+                        ))
+                        .font(.system(.caption, design: .monospaced))
+                        .textFieldStyle(.roundedBorder)
 
-                    if let err = state.proFilterValidationError {
-                        Label(err, systemImage: "exclamationmark.triangle.fill")
-                            .font(.caption2)
-                            .foregroundStyle(.red)
-                            .lineLimit(1)
-                    } else if !state.proDisplayFilter.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                        Label("Valid (`sharkd`)", systemImage: "checkmark.circle.fill")
-                            .font(.caption2)
-                            .foregroundStyle(.green)
+                        if let err = state.proFilterValidationError {
+                            Label(err, systemImage: "exclamationmark.triangle.fill")
+                                .font(.caption2)
+                                .foregroundStyle(.red)
+                                .lineLimit(1)
+                        } else if !state.proDisplayFilter.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                            Label("Valid (`sharkd`)", systemImage: "checkmark.circle.fill")
+                                .font(.caption2)
+                                .foregroundStyle(.green)
+                        }
+
+                        if !state.proDisplayFilter.isEmpty {
+                            Button("Clear") {
+                                state.updateProDisplayFilter("")
+                            }
+                            .controlSize(.small)
+                        }
                     }
 
-                    if !state.proDisplayFilter.isEmpty {
-                        Button("Clear") {
-                            state.updateProDisplayFilter("")
+                    if !state.proFilterCompletions.isEmpty {
+                        VStack(alignment: .leading, spacing: 2) {
+                            ForEach(state.proFilterCompletions, id: \.field) { suggestion in
+                                Button {
+                                    state.applyProFilterCompletion(suggestion)
+                                } label: {
+                                    HStack(spacing: 10) {
+                                        Text(suggestion.field)
+                                            .font(.system(.caption, design: .monospaced).weight(.medium))
+                                            .foregroundStyle(.primary)
+                                        Text(suggestion.name)
+                                            .font(.caption)
+                                            .foregroundStyle(.secondary)
+                                            .lineLimit(1)
+                                        Spacer()
+                                    }
+                                    .padding(.horizontal, 8)
+                                    .padding(.vertical, 4)
+                                    .contentShape(Rectangle())
+                                }
+                                .buttonStyle(.plain)
+                                .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 5))
+                            }
                         }
-                        .controlSize(.small)
+                        .padding(4)
+                        .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 8))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 8)
+                                .stroke(Color.secondary.opacity(0.22), lineWidth: 1)
+                        )
                     }
                 }
                 .padding(.horizontal, 10)

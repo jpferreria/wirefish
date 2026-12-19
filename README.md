@@ -14,13 +14,16 @@ Open the `.dmg` and drag **Wirefish** into **Applications**. Requires macOS 14+ 
 ## Key Features
 
 - **Zero Bundling**: Uses your existing Homebrew / Wireshark.app binaries (`dumpcap`, `tshark`, `sharkd`).
-- **Instant Offline Explain Balloon (`?`)**: Click `?` on any Activity Story, packet row, service port, or raw Wireshark protocol field to get:
+- **Instant Offline Explain Balloon (`?`)**: Click `?` on any Activity Story, app card, packet row, service port, or raw Wireshark protocol field to get:
   1. A plain-English **TL;DR** + Health Badge
-  2. Context-aware details & beginner analogy
-  3. An expandable **"Learn the Wireshark term"** disclosure + one-click filter
-- **Activity Stories + Packet List**: Automatically resolves IPs using captured DNS/TLS SNI/HTTP headers and groups noisy packets into readable conversations.
+  2. Context-aware root-cause details (retransmission loss %, reset counts, duplicate ACKs) & beginner analogy
+  3. An expandable **"Learn the Wireshark term"** disclosure + one-click targeted filter
+- **Smart Local IPv6 & Device Naming**: Automatically detects your Mac's IPv4/IPv6 addresses, default gateways, and Ethernet vendor prefixes so flows read like `Your Mac → api.github.com` or `Your Router (Huawei)`.
+- **Activity Stories, By App & Packet List**: Switch between grouped conversations, a **By App** view with native macOS app icons (`⌘2`), and a simplified packet table (`⌘3`).
+- **Export & Shareable Incident Reports**: Save full or filtered `.pcapng` captures (`⌘S` / `⇧⌘S`) and copy plain-English or IP-anonymized Markdown incident reports.
+- **Suspicious Activity Alerts & macOS Notifications**: Offline live-capture detector for plaintext credentials, ARP spoofing, port scans, risky legacy ports, direct-to-IP connections, suspicious DNS patterns, and large background uploads — with Alert Bell history, toast banners, **Trust / Ignore** allowlists, sensitivity presets (`Quiet` / `Balanced` / `Strict`), and default macOS notification sound (toggleable to silent visual banners).
 - **Interactive Demo Capture**: Built-in `.pcap` generator lets you explore ARP, DNS, HTTPS/TLS 1.3, unencrypted HTTP, `NXDOMAIN`, TCP Retransmissions, TCP `RST`, and Ping with zero root privileges.
-- **Under the Hood**: Full `sharkd` JSON-RPC 2.0 protocol tree, hex byte highlighting, TCP/HTTP stream reconstruction ("Read Conversation"), and validated Wireshark display filters.
+- **Under the Hood**: Full `sharkd` JSON-RPC 2.0 protocol tree, hex byte highlighting, TCP/HTTP stream reconstruction ("Read Conversation"), and validated Wireshark display filters with live autocomplete.
 
 ## Requirements
 
