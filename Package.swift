@@ -25,7 +25,10 @@ let package = Package(
         ),
         .executableTarget(
             name: "Wirefish",
-            dependencies: ["WirefishCore"]
+            dependencies: ["WirefishCore"],
+            resources: [
+                .process("Resources")
+            ]
         ),
         .testTarget(
             name: "WirefishCoreTests",

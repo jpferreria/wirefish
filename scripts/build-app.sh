@@ -18,14 +18,22 @@ swift build -c release
 
 BIN_DIR="$(swift build -c release --show-bin-path)"
 EXECUTABLE="$BIN_DIR/$APP_NAME"
-RESOURCE_BUNDLE="$BIN_DIR/Wirefish_WirefishCore.bundle"
+CORE_RESOURCE_BUNDLE="$BIN_DIR/Wirefish_WirefishCore.bundle"
+APP_RESOURCE_BUNDLE="$BIN_DIR/Wirefish_Wirefish.bundle"
+ICON_ICNS="$ROOT_DIR/Assets/AppIcon.icns"
 
 rm -rf "$APP_BUNDLE"
 mkdir -p "$MACOS_DIR" "$RESOURCES_DIR"
 
 cp "$EXECUTABLE" "$MACOS_DIR/$APP_NAME"
-if [[ -d "$RESOURCE_BUNDLE" ]]; then
-  cp -R "$RESOURCE_BUNDLE" "$RESOURCES_DIR/"
+if [[ -d "$CORE_RESOURCE_BUNDLE" ]]; then
+  cp -R "$CORE_RESOURCE_BUNDLE" "$RESOURCES_DIR/"
+fi
+if [[ -d "$APP_RESOURCE_BUNDLE" ]]; then
+  cp -R "$APP_RESOURCE_BUNDLE" "$RESOURCES_DIR/"
+fi
+if [[ -f "$ICON_ICNS" ]]; then
+  cp "$ICON_ICNS" "$RESOURCES_DIR/AppIcon.icns"
 fi
 
 cat > "$CONTENTS_DIR/Info.plist" <<'PLIST'
@@ -37,6 +45,8 @@ cat > "$CONTENTS_DIR/Info.plist" <<'PLIST'
     <string>en</string>
     <key>CFBundleExecutable</key>
     <string>Wirefish</string>
+    <key>CFBundleIconFile</key>
+    <string>AppIcon</string>
     <key>CFBundleIdentifier</key>
     <string>dev.wirefish.app</string>
     <key>CFBundleInfoDictionaryVersion</key>

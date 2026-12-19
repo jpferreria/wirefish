@@ -1,3 +1,7 @@
+<p align="left">
+  <img src="docs/icon.png" width="76" alt="Wirefish icon" />
+</p>
+
 # Wirefish
 
 **Wireshark for Dummies** — a native macOS SwiftUI app that wraps your locally installed Wireshark (`dumpcap`, `tshark`, and `sharkd`) with a friendly UI, **Activity Stories**, and an instant **Offline Explain Balloon (`?`)**.

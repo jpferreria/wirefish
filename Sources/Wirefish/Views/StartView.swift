@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 import WirefishCore
 
@@ -9,9 +10,17 @@ struct StartView: View {
             VStack(spacing: 24) {
                 // Hero header
                 VStack(spacing: 8) {
-                    Image(systemName: "waveform.path.ecg.rectangle")
-                        .font(.system(size: 46))
-                        .foregroundStyle(.tint)
+                    if let iconURL = Bundle.module.url(forResource: "AppIcon", withExtension: "png"),
+                       let nsImage = NSImage(contentsOf: iconURL) {
+                        Image(nsImage: nsImage)
+                            .resizable()
+                            .aspectRatio(contentMode: .fit)
+                            .frame(width: 96, height: 96)
+                    } else {
+                        Image(systemName: "waveform.path.ecg.rectangle")
+                            .font(.system(size: 46))
+                            .foregroundStyle(.tint)
+                    }
 
                     Text("Wirefish")
                         .font(.largeTitle.bold())
