@@ -5,6 +5,7 @@ import WirefishCore
 struct ExplainButton: View {
     let makeExplanation: () -> ExplanationResult
     var onApplyFilter: ((String) -> Void)?
+    var onAskAI: (() -> Void)?
     var compact: Bool = false
 
     @State private var isPresented = false
@@ -36,6 +37,12 @@ struct ExplainButton: View {
                     onApplyFilter: { filter in
                         isPresented = false
                         onApplyFilter?(filter)
+                    },
+                    onAskAI: onAskAI.map { action in
+                        {
+                            isPresented = false
+                            action()
+                        }
                     }
                 )
             }
@@ -50,6 +57,7 @@ struct ExplainButton: View {
 struct ExplainBalloonView: View {
     let explanation: ExplanationResult
     var onApplyFilter: ((String) -> Void)?
+    var onAskAI: (() -> Void)?
 
     @State private var showWiresharkTerm = false
 
@@ -141,6 +149,23 @@ struct ExplainBalloonView: View {
                     .padding(.top, 6)
                 }
                 .font(.caption.weight(.semibold))
+            }
+
+            if let onAskAI {
+                Divider()
+                HStack {
+                    Button {
+                        onAskAI()
+                    } label: {
+                        Label("Ask AI Deep Diagnosis…", systemImage: "sparkles")
+                            .font(.caption.weight(.semibold))
+                    }
+                    .buttonStyle(.borderless)
+                    Spacer()
+                    Text("Redacted preview first")
+                        .font(.caption2)
+                        .foregroundStyle(.tertiary)
+                }
             }
         }
         .padding(16)

@@ -3,6 +3,7 @@ import WirefishCore
 
 struct FollowStreamSheet: View {
     let result: FollowStreamResult
+    var onAskAI: (() -> Void)?
     @Environment(\.dismiss) private var dismiss
     @State private var showHex = false
 
@@ -20,6 +21,17 @@ struct FollowStreamSheet: View {
                 Toggle("Show Hex", isOn: $showHex)
                     .toggleStyle(.switch)
                     .controlSize(.small)
+
+                if let onAskAI {
+                    Button {
+                        dismiss()
+                        onAskAI()
+                    } label: {
+                        Label("Ask AI…", systemImage: "sparkles")
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                }
 
                 Button("Done") {
                     dismiss()

@@ -112,6 +112,49 @@ struct StartView: View {
                     .controlSize(.large)
                 }
 
+                // 1-Click "Diagnose My Problem" Playbooks
+                VStack(alignment: .leading, spacing: 10) {
+                    Text("Diagnose My Problem")
+                        .font(.headline)
+
+                    LazyVGrid(columns: [GridItem(.flexible(), spacing: 12), GridItem(.flexible(), spacing: 12)], spacing: 10) {
+                        ForEach(DiagnosticPlaybook.allCases) { playbook in
+                            Button {
+                                state.launchPlaybook(playbook)
+                            } label: {
+                                HStack(spacing: 12) {
+                                    Image(systemName: playbook.symbolName)
+                                        .font(.title2)
+                                        .foregroundStyle(.tint)
+                                        .frame(width: 28)
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(playbook.title)
+                                            .font(.callout.weight(.semibold))
+                                            .foregroundStyle(.primary)
+                                        Text(playbook.subtitle)
+                                            .font(.caption)
+                                            .foregroundStyle(.secondary)
+                                            .lineLimit(1)
+                                    }
+                                    Spacer()
+                                    Image(systemName: "chevron.right")
+                                        .font(.caption)
+                                        .foregroundStyle(.tertiary)
+                                }
+                                .padding(12)
+                                .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 10))
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 10)
+                                        .stroke(Color.secondary.opacity(0.18), lineWidth: 1)
+                                )
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                }
+                .padding(16)
+                .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 14))
+
                 // Interface picker
                 VStack(alignment: .leading, spacing: 12) {
                     HStack {

@@ -11,6 +11,13 @@ struct InspectorDrawerView: View {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 14) {
                         summaryCard(for: packet)
+                        if let breakdown = state.selectedStoryLatency {
+                            LatencyWaterfallView(
+                                breakdown: breakdown,
+                                explainPhase: { state.explain(latencyPhase: $0) },
+                                onApplyFilter: { state.applySuggestedFilter($0) }
+                            )
+                        }
                         humanFactsGrid(for: packet)
                         storyPacketStrip(for: packet)
                         underTheHoodSection(for: packet)
@@ -47,7 +54,14 @@ struct InspectorDrawerView: View {
 
                 ExplainButton(
                     makeExplanation: { state.explain(packet: packet) },
-                    onApplyFilter: { state.applySuggestedFilter($0) }
+                    onApplyFilter: { state.applySuggestedFilter($0) },
+                    onAskAI: {
+                        if let story = state.selectedStory {
+                            state.openAIDiagnosis(forStory: story)
+                        } else {
+                            state.openAIDiagnosis(forPacket: packet)
+                        }
+                    }
                 )
             }
 

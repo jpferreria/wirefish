@@ -21,11 +21,17 @@ struct ContentView: View {
         .sheet(isPresented: $state.showAlertSettingsSheet) {
             AlertSettingsSheet(state: state)
         }
+        .sheet(item: $state.aiDiagnosisRequest) { target in
+            AIDiagnosisSheet(state: state, target: target)
+        }
         .sheet(item: Binding(
             get: { state.followStreamResult.map { FollowStreamWrapper(result: $0) } },
             set: { if $0 == nil { state.followStreamResult = nil } }
         )) { wrapper in
-            FollowStreamSheet(result: wrapper.result)
+            FollowStreamSheet(
+                result: wrapper.result,
+                onAskAI: { state.openAIDiagnosis(forStream: wrapper.result) }
+            )
         }
     }
 
@@ -60,6 +66,7 @@ struct ContentView: View {
             }
 
             FilterBarView(state: state)
+            TimelineSparklineView(state: state)
             Divider()
 
             HSplitView {
@@ -71,6 +78,8 @@ struct ContentView: View {
                         ActivityStoriesView(state: state)
                     } else if state.viewMode == .apps {
                         AppsActivityView(state: state)
+                    } else if state.viewMode == .devices {
+                        LocalDevicesView(state: state)
                     } else {
                         PacketListView(state: state)
                     }
@@ -172,12 +181,31 @@ struct ContentView: View {
                     }
                 }
                 .pickerStyle(.segmented)
-                .frame(width: 310)
+                .frame(width: 390)
             }
         }
 
         ToolbarItemGroup(placement: .primaryAction) {
             if state.hasSession {
+                Menu {
+                    ForEach(DiagnosticPlaybook.allCases) { playbook in
+                        Button {
+                            state.launchPlaybook(playbook)
+                        } label: {
+                            Label(playbook.title, systemImage: playbook.symbolName)
+                        }
+                    }
+                    if state.activePlaybook != nil {
+                        Divider()
+                        Button("Clear Active Playbook") {
+                            state.activePlaybook = nil
+                        }
+                    }
+                } label: {
+                    Label("Playbooks", systemImage: "stethoscope")
+                }
+                .help("Run 1-click troubleshooting playbooks")
+
                 Menu {
                     Button {
                         state.presentSaveCapturePanel(filteredOnly: false)

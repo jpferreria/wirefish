@@ -10,7 +10,7 @@
 
 ## Download
 
-- **[Download Wirefish v0.2.0 (.dmg)](https://github.com/jpferreria/wirefish/releases/download/v0.2.0/Wirefish-0.2.0.dmg)**
+- **[Download Wirefish v0.3.0 (.dmg)](https://github.com/jpferreria/wirefish/releases/download/v0.3.0/Wirefish-0.3.0.dmg)**
 - [View all GitHub Releases](https://github.com/jpferreria/wirefish/releases)
 
 Open the `.dmg` and drag **Wirefish** into **Applications**. Requires macOS 14+ and local Wireshark CLI tools (`brew install wireshark`).
@@ -23,7 +23,10 @@ Open the `.dmg` and drag **Wirefish** into **Applications**. Requires macOS 14+ 
   2. Context-aware root-cause details (retransmission loss %, reset counts, duplicate ACKs) & beginner analogy
   3. An expandable **"Learn the Wireshark term"** disclosure + one-click targeted filter
 - **Smart Local IPv6 & Device Naming**: Automatically detects your Mac's IPv4/IPv6 addresses, default gateways, and Ethernet vendor prefixes so flows read like `Your Mac → api.github.com` or `Your Router (Huawei)`.
-- **Activity Stories, By App & Packet List**: Switch between grouped conversations, a **By App** view with native macOS app icons (`⌘2`), and a simplified packet table (`⌘3`).
+- **Activity Stories, By App, LAN Devices & Packet List**: Switch between grouped conversations (`⌘1`), a **By App** view with native macOS app icons (`⌘2`), a **LAN Devices** map (`⌘3`), and a simplified packet table (`⌘4`).
+- **Interactive Traffic Timeline & Latency Waterfall**: Drag across the live traffic/problem sparkline to zoom into spikes, and inspect visual `DNS → TCP Connect → TLS Handshake → First Reply` waterfalls inside the Inspector.
+- **1-Click Diagnostic Playbooks**: Instant shortcuts for *Why is my internet slow?*, *Why did a connection fail?*, *What's on my Wi-Fi?*, and *Check for unencrypted leaks*.
+- **Optional AI Deep Diagnosis (Privacy-First)**: Connect local **Ollama**, **Gemini API**, or any **OpenAI-compatible** endpoint (keys stored in macOS Keychain) with a mandatory **Redaction Preview** that strips payloads, headers, query values, and optionally anonymizes IPv4/IPv6 before anything is sent.
 - **Export & Shareable Incident Reports**: Save full or filtered `.pcapng` captures (`⌘S` / `⇧⌘S`) and copy plain-English or IP-anonymized Markdown incident reports.
 - **Suspicious Activity Alerts & macOS Notifications**: Offline live-capture detector for plaintext credentials, ARP spoofing, port scans, risky legacy ports, direct-to-IP connections, suspicious DNS patterns, and large background uploads — with Alert Bell history, toast banners, **Trust / Ignore** allowlists, sensitivity presets (`Quiet` / `Balanced` / `Strict`), and default macOS notification sound (toggleable to silent visual banners).
 - **Interactive Demo Capture**: Built-in `.pcap` generator lets you explore ARP, DNS, HTTPS/TLS 1.3, unencrypted HTTP, `NXDOMAIN`, TCP Retransmissions, TCP `RST`, and Ping with zero root privileges.
@@ -54,7 +57,7 @@ chmod +x scripts/build-app.sh
 ./scripts/build-app.sh
 open dist/Wirefish.app
 
-# Package a distributable .dmg in dist/Wirefish-0.2.0.dmg
+# Package a distributable .dmg in dist/Wirefish-0.3.0.dmg
 chmod +x scripts/build-dmg.sh
 ./scripts/build-dmg.sh
 ```

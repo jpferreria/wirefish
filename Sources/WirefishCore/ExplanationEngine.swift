@@ -340,6 +340,37 @@ public final class OfflineExplanationEngine: ExplanationProvider, @unchecked Sen
         )
     }
 
+    public func explain(latencyPhase: LatencyPhase) -> ExplanationResult {
+        let analogy: String
+        switch latencyPhase.kind {
+        case .dnsLookup:
+            analogy = "Like flipping through the phonebook before dialing — slow DNS delays every site even on fast Wi-Fi."
+        case .tcpConnect:
+            analogy = "Like ringing someone's phone and waiting for them to say 'Hello' — reflects network distance or Wi-Fi lag."
+        case .tlsHandshake:
+            analogy = "Like comparing IDs and locking a briefcase before sharing secrets."
+        case .firstResponse:
+            analogy = "Like waiting in line after ordering coffee — reflects how busy the remote server is."
+        }
+        let health: PacketSeverity = latencyPhase.isSlow ? .warning : .normal
+        let filter = latencyPhase.packetNumbers.isEmpty
+            ? nil
+            : "frame.number in {\(latencyPhase.packetNumbers.map(String.init).joined(separator: " "))}"
+        return ExplanationResult(
+            title: "\(latencyPhase.title) — \(Int(latencyPhase.durationMs.rounded())) ms",
+            tldr: latencyPhase.detail,
+            contextualDetails: latencyPhase.isSlow
+                ? "This phase exceeded its typical healthy threshold (>\(Int(latencyPhase.kind.slowThresholdMs)) ms) and may be making this connection feel sluggish."
+                : "This timing looks healthy (typical target ≤ \(Int(latencyPhase.kind.slowThresholdMs)) ms).",
+            analogy: analogy,
+            health: health,
+            healthBadgeText: latencyPhase.isSlow ? "Slow Step" : "Fast",
+            wiresharkTerm: filter,
+            suggestedFilter: filter,
+            providerName: providerName
+        )
+    }
+
     public func explain(port: Int) -> ExplanationResult {
         if let entry = catalog.ports[String(port)] {
             return ExplanationResult(

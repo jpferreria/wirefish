@@ -81,6 +81,18 @@ struct WirefishApp: App {
                 Button("Security Alerts & Notifications…") {
                     appState.showAlertSettingsSheet = true
                 }
+
+                Button("AI Deep Diagnosis Settings…") {
+                    appState.openAISettings()
+                }
+            }
+
+            CommandMenu("Playbooks") {
+                ForEach(DiagnosticPlaybook.allCases) { playbook in
+                    Button(playbook.title) {
+                        appState.launchPlaybook(playbook)
+                    }
+                }
             }
 
             CommandMenu("View") {
@@ -94,10 +106,15 @@ struct WirefishApp: App {
                 }
                 .keyboardShortcut("2", modifiers: [.command])
 
+                Button("LAN Devices") {
+                    appState.viewMode = .devices
+                }
+                .keyboardShortcut("3", modifiers: [.command])
+
                 Button("Packet List") {
                     appState.viewMode = .packets
                 }
-                .keyboardShortcut("3", modifiers: [.command])
+                .keyboardShortcut("4", modifiers: [.command])
 
                 Divider()
 

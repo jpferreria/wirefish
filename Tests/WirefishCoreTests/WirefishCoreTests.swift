@@ -567,4 +567,184 @@ struct WirefishCoreTests {
         #expect(AlertSensitivity.balanced.shouldNotifySystem(severity: .low) == false)
         #expect(AlertSensitivity.strict.shouldNotifySystem(severity: .low) == true)
     }
+
+    @Test("TrafficTimelineBuilder buckets packets and problem spikes safely")
+    func testTrafficTimelineBuilder() {
+        #expect(TrafficTimelineBuilder.build(from: []).buckets.isEmpty)
+
+        let single = [
+            PacketSummary(
+                number: 1, timeRelative: 5.0, source: "192.168.1.10", destination: "1.1.1.1",
+                protocolName: "ICMP", length: 64, info: "Ping",
+                severity: .normal, category: .local, humanSummary: "Ping"
+            )
+        ]
+        let singleTL = TrafficTimelineBuilder.build(from: single, targetBucketCount: 10)
+        #expect(singleTL.buckets.count == 10)
+        #expect(singleTL.maxPacketCount == 1)
+
+        let multi = [
+            PacketSummary(
+                number: 1, timeRelative: 0.0, source: "192.168.1.10", destination: "1.1.1.1",
+                protocolName: "TCP", length: 60, info: "SYN",
+                severity: .normal, category: .other, humanSummary: "SYN"
+            ),
+            PacketSummary(
+                number: 2, timeRelative: 1.0, source: "1.1.1.1", destination: "192.168.1.10",
+                protocolName: "TCP", length: 60, info: "RST",
+                severity: .error, category: .error, humanSummary: "RST"
+            )
+        ]
+        let tl = TrafficTimelineBuilder.build(from: multi, targetBucketCount: 4)
+        let totalPackets = tl.buckets.reduce(0) { $0 + $1.packetCount }
+        let totalProblems = tl.buckets.reduce(0) { $0 + $1.problemCount }
+        #expect(totalPackets == 2)
+        #expect(totalProblems == 1)
+    }
+
+    @Test("LatencyAnalyzer extracts DNS, TCP, TLS, and HTTP timing phases from demo capture")
+    func testLatencyAnalyzerOnDemoCapture() async throws {
+        let binaries = WiresharkToolchain.detect()
+        let tsharkURL = try #require(binaries.tsharkURL)
+
+        let tempURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("wirefish-latency-\(UUID().uuidString).pcap")
+        defer { try? FileManager.default.removeItem(at: tempURL) }
+
+        try DemoPcapGenerator.generateDemoCapture(at: tempURL)
+        let raw = try await TsharkFieldExtractor.extractFile(tsharkURL: tsharkURL, fileURL: tempURL)
+        let grouper = FlowGrouper(localContext: LocalNetworkContext(localAddresses: ["192.168.1.24"], gatewayAddresses: ["192.168.1.1"]))
+        let enriched = grouper.enrich(packets: raw, processInfoByPort: [:])
+        let stories = grouper.groupStories(from: enriched)
+
+        let httpsStory = try #require(stories.first { $0.protocolBadge == "HTTPS" })
+        let httpsLatency = try #require(LatencyAnalyzer.analyze(story: httpsStory, allPackets: enriched))
+        let httpsKinds = Set(httpsLatency.phases.map(\.kind))
+        #expect(httpsKinds.contains(.dnsLookup))
+        #expect(httpsKinds.contains(.tcpConnect))
+        #expect(httpsKinds.contains(.tlsHandshake))
+
+        let httpStory = try #require(stories.first { $0.protocolBadge == "HTTP" })
+        let httpLatency = try #require(LatencyAnalyzer.analyze(story: httpStory, allPackets: enriched))
+        let httpKinds = Set(httpLatency.phases.map(\.kind))
+        #expect(httpKinds.contains(.tcpConnect))
+        #expect(httpKinds.contains(.firstResponse))
+
+        let engine = OfflineExplanationEngine()
+        let firstPhase = try #require(httpsLatency.phases.first)
+        let phaseExp = engine.explain(latencyPhase: firstPhase)
+        #expect(!phaseExp.tldr.isEmpty)
+    }
+
+    @Test("DiagnosticPlaybook and LANDiscoveryBuilder identify local Mac, router, and problem traffic")
+    func testDiagnosticPlaybooksAndLANDiscovery() {
+        let context = LocalNetworkContext(
+            localAddresses: ["192.168.1.24", "fe80::100"],
+            gatewayAddresses: ["192.168.1.1", "fe80::1"]
+        )
+        let packets: [PacketSummary] = [
+            PacketSummary(
+                number: 1, timeRelative: 0.1, source: "192.168.1.24", destination: "fe80::1",
+                resolvedSource: "Your Mac", resolvedDestination: "Your Router (Huawei)",
+                protocolName: "ICMPv6", length: 86, info: "Ping",
+                ethSource: "aa:bb:cc:dd:ee:01", ethDestinationResolved: "HuaweiTechno_78:76:e0",
+                severity: .normal, category: .local, humanSummary: "Ping"
+            ),
+            PacketSummary(
+                number: 2, timeRelative: 0.2, source: "192.168.1.50", destination: "192.168.1.24",
+                resolvedSource: "192.168.1.50", resolvedDestination: "Your Mac",
+                protocolName: "HTTP", length: 200, info: "GET /",
+                ethSource: "11:22:33:44:55:66", ethSourceResolved: "Apple_44:55:66",
+                severity: .caution, category: .web, humanSummary: "HTTP GET"
+            )
+        ]
+
+        let devices = LANDiscoveryBuilder.discoverDevices(from: packets, localContext: context)
+        #expect(devices.count == 3)
+        #expect(devices[0].role == .thisMac)
+        #expect(devices[1].role == .router)
+        #expect(devices[2].displayName == "Apple Device")
+
+        #expect(DiagnosticPlaybook.unencryptedLeaks.matches(packets[1]))
+        #expect(DiagnosticPlaybook.localDevices.matches(packets[0]))
+    }
+
+    @Test("AIRedactionBuilder scrubs query values, headers, and anonymizes IPv4/IPv6")
+    func testAIRedactionBuilderScrubsSecretsAndIPs() {
+        let stream = FollowStreamResult(
+            protocolName: "HTTP",
+            filter: "tcp.stream eq 0",
+            clientLabel: "192.168.1.24:54000",
+            serverLabel: "2001:4450:4f26:f000::1:80",
+            clientBytes: 120,
+            serverBytes: 80,
+            chunks: [
+                FollowChunk(
+                    id: 0, frameNumber: 3, isFromClient: true,
+                    rawData: Data(),
+                    text: "GET /login?user=alex&token=supersecret HTTP/1.1\r\nHost: legacy.local\r\nAuthorization: Bearer topsecret123\r\nCookie: sid=xyz\r\n\r\npassword=12345"
+                )
+            ]
+        )
+
+        let payload = AIRedactionBuilder.buildPayload(forFollowStream: stream, anonymizeIPs: true)
+        let preview = payload.jsonPreview
+        #expect(!preview.contains("supersecret"))
+        #expect(!preview.contains("topsecret123"))
+        #expect(!preview.contains("sid=xyz"))
+        #expect(!preview.contains("password=12345"))
+        #expect(!preview.contains("192.168.1.24"))
+        #expect(!preview.contains("2001:4450:4f26:f000::1"))
+        #expect(preview.contains("<redacted>"))
+        #expect(preview.contains("192.0.2."))
+        #expect(preview.contains("2001:db8::"))
+    }
+
+    @Test("AIExplanationService builds valid requests and parses responses for Ollama, Gemini, and OpenAI")
+    func testAIExplanationServiceRequestAndResponseParsing() throws {
+        let samplePayload = SanitizedDiagnosisPayload(
+            title: "Test Story",
+            jsonPreview: "{\"kind\":\"story\"}",
+            redactionsApplied: [],
+            suggestedQuestions: []
+        )
+
+        // Ollama
+        let ollamaSettings = AISettings(provider: .ollama)
+        let ollamaReq = try AIExplanationService.buildURLRequest(
+            settings: ollamaSettings, apiKey: nil, payload: samplePayload, question: "Why slow?"
+        )
+        #expect(ollamaReq.url?.absoluteString == "http://localhost:11434/api/chat")
+        let ollamaData = Data(#"{"message":{"content":"Looks like Wi-Fi retries."}}"#.utf8)
+        let ollamaText = try AIExplanationService.parseResponseText(data: ollamaData, provider: .ollama)
+        #expect(ollamaText == "Looks like Wi-Fi retries.")
+
+        // Gemini
+        let geminiSettings = AISettings(
+            provider: .gemini,
+            endpointURL: AIProviderKind.gemini.defaultEndpoint,
+            modelName: AIProviderKind.gemini.defaultModel
+        )
+        let geminiReq = try AIExplanationService.buildURLRequest(
+            settings: geminiSettings, apiKey: "test-key", payload: samplePayload, question: "Why fail?"
+        )
+        #expect(geminiReq.url?.absoluteString.contains("generateContent?key=test-key") == true)
+        let geminiData = Data(#"{"candidates":[{"content":{"parts":[{"text":"Server returned TCP RST."}]}}]}"#.utf8)
+        let geminiText = try AIExplanationService.parseResponseText(data: geminiData, provider: .gemini)
+        #expect(geminiText == "Server returned TCP RST.")
+
+        // OpenAI-Compatible
+        let openaiSettings = AISettings(
+            provider: .openAICompatible,
+            endpointURL: AIProviderKind.openAICompatible.defaultEndpoint,
+            modelName: AIProviderKind.openAICompatible.defaultModel
+        )
+        let openaiReq = try AIExplanationService.buildURLRequest(
+            settings: openaiSettings, apiKey: "sk-test", payload: samplePayload, question: "Safe?"
+        )
+        #expect(openaiReq.value(forHTTPHeaderField: "Authorization") == "Bearer sk-test")
+        let openaiData = Data(#"{"choices":[{"message":{"content":"Traffic appears normal."}}]}"#.utf8)
+        let openaiText = try AIExplanationService.parseResponseText(data: openaiData, provider: .openAICompatible)
+        #expect(openaiText == "Traffic appears normal.")
+    }
 }

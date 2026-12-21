@@ -7,6 +7,7 @@ import WirefishCore
 public enum WirefishViewMode: String, CaseIterable, Identifiable {
     case stories = "Activity Stories"
     case apps = "By App"
+    case devices = "LAN Devices"
     case packets = "Packet List"
 
     public var id: String { rawValue }
@@ -30,6 +31,7 @@ final class AppState {
     private var sharkd: SharkdClient?
     private var sharkdLoadedFileURL: URL?
     private static let alertSettingsDefaultsKey = "wirefish.alertSettings"
+    private static let aiSettingsDefaultsKey = "wirefish.aiSettings"
 
     // Session & Capture State
     var hasSession = false
@@ -49,6 +51,8 @@ final class AppState {
     // Filtering & Navigation
     var viewMode: WirefishViewMode = .stories
     var activePreset: FilterPreset = .all
+    var activePlaybook: DiagnosticPlaybook?
+    var selectedTimeRange: ClosedRange<Double>?
     var searchText = ""
     var selectedAppFilter: String?
     var showProFilterBar = false
@@ -75,6 +79,10 @@ final class AppState {
     var alertSettings = AlertSettings()
     var alerts: [SecurityAlert] = []
     var activeToastAlert: SecurityAlert?
+
+    // Optional AI Deep Diagnosis
+    var aiSettings = AISettings()
+    var aiDiagnosisRequest: AIDiagnosisTarget?
 
     private var liveTask: Task<Void, Never>?
     private var processPollTask: Task<Void, Never>?
@@ -115,6 +123,12 @@ final class AppState {
 
     var filteredPackets: [PacketSummary] {
         packets.filter { packet in
+            if let range = selectedTimeRange, !range.contains(packet.timeRelative) {
+                return false
+            }
+            if let playbook = activePlaybook, !playbook.matches(packet) {
+                return false
+            }
             if let allowed = proFilteredPacketNumbers, !allowed.contains(packet.number) {
                 return false
             }
@@ -162,6 +176,19 @@ final class AppState {
         return grouper.groupByApp(from: baseStories)
     }
 
+    var trafficTimeline: TrafficTimeline {
+        TrafficTimelineBuilder.build(from: packets, targetBucketCount: 48)
+    }
+
+    var localDevices: [LocalLANDevice] {
+        LANDiscoveryBuilder.discoverDevices(from: packets, localContext: localNetworkContext)
+    }
+
+    var selectedStoryLatency: LatencyBreakdown? {
+        guard let story = selectedStory else { return nil }
+        return LatencyAnalyzer.analyze(story: story, allPackets: packets)
+    }
+
     func filterByApp(_ appName: String) {
         selectedAppFilter = appName
         viewMode = .stories
@@ -182,6 +209,7 @@ final class AppState {
 
     func bootstrap() {
         loadAlertSettings()
+        loadAISettings()
         notificationService.onSelectAlert = { [weak self] alertID in
             guard let self, let alert = self.alerts.first(where: { $0.id == alertID }) else { return }
             self.inspectAlert(alert)
@@ -216,6 +244,8 @@ final class AppState {
         activeFileURL = nil
         sharkdLoadedFileURL = nil
         activePreset = .all
+        activePlaybook = nil
+        selectedTimeRange = nil
         searchText = ""
         selectedAppFilter = nil
         proDisplayFilter = ""
@@ -552,6 +582,8 @@ final class AppState {
     func applySuggestedFilter(_ filter: String) {
         showProFilterBar = true
         activePreset = .all
+        activePlaybook = nil
+        selectedTimeRange = nil
         searchText = ""
         selectedAppFilter = nil
         proFilterCompletions = []
@@ -670,6 +702,94 @@ final class AppState {
 
     func explain(alert: SecurityAlert) -> ExplanationResult {
         explainer.explain(alert: alert)
+    }
+
+    func explain(latencyPhase: LatencyPhase) -> ExplanationResult {
+        explainer.explain(latencyPhase: latencyPhase)
+    }
+
+    // MARK: - Diagnostic Playbooks
+
+    func launchPlaybook(_ playbook: DiagnosticPlaybook) {
+        activePreset = .all
+        selectedAppFilter = nil
+        selectedTimeRange = nil
+        searchText = ""
+        proFilterCompletions = []
+
+        if playbook == .localDevices {
+            activePlaybook = nil
+            viewMode = .devices
+        } else {
+            activePlaybook = playbook
+            viewMode = .stories
+        }
+
+        if !hasSession {
+            Task {
+                if binaries.isLiveCaptureReady {
+                    await startLiveCapture()
+                } else {
+                    await loadInteractiveDemo()
+                }
+                if playbook == .localDevices {
+                    activePlaybook = nil
+                    viewMode = .devices
+                } else {
+                    activePlaybook = playbook
+                    viewMode = .stories
+                }
+            }
+        }
+    }
+
+    // MARK: - Optional AI Deep Diagnosis
+
+    func loadAISettings() {
+        guard let data = UserDefaults.standard.data(forKey: Self.aiSettingsDefaultsKey),
+              let decoded = try? JSONDecoder().decode(AISettings.self, from: data) else {
+            return
+        }
+        aiSettings = decoded
+    }
+
+    func saveAISettings() {
+        if let data = try? JSONEncoder().encode(aiSettings) {
+            UserDefaults.standard.set(data, forKey: Self.aiSettingsDefaultsKey)
+        }
+    }
+
+    func loadAIKey(for provider: AIProviderKind) -> String {
+        KeychainStore.load(forAccount: provider.rawValue) ?? ""
+    }
+
+    func saveAIKey(_ key: String, for provider: AIProviderKind) {
+        let trimmed = key.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty {
+            KeychainStore.delete(forAccount: provider.rawValue)
+        } else {
+            KeychainStore.save(secret: trimmed, forAccount: provider.rawValue)
+        }
+    }
+
+    func openAIDiagnosis(forStory story: ActivityStory) {
+        aiDiagnosisRequest = .story(story)
+    }
+
+    func openAIDiagnosis(forPacket packet: PacketSummary) {
+        aiDiagnosisRequest = .packet(packet)
+    }
+
+    func openAIDiagnosis(forAlert alert: SecurityAlert) {
+        aiDiagnosisRequest = .alert(alert)
+    }
+
+    func openAIDiagnosis(forStream stream: FollowStreamResult) {
+        aiDiagnosisRequest = .stream(stream)
+    }
+
+    func openAISettings() {
+        aiDiagnosisRequest = .settingsOnly
     }
 
     // MARK: - Alert Settings & Actions

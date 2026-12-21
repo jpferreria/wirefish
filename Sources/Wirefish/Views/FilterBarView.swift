@@ -52,6 +52,42 @@ struct FilterBarView: View {
                             .background(Color.purple.opacity(0.16), in: Capsule())
                             .foregroundStyle(Color.purple)
                         }
+
+                        if let playbook = state.activePlaybook {
+                            HStack(spacing: 5) {
+                                Image(systemName: playbook.symbolName)
+                                Text(playbook.shortLabel)
+                                Button {
+                                    state.activePlaybook = nil
+                                } label: {
+                                    Image(systemName: "xmark.circle.fill")
+                                }
+                                .buttonStyle(.plain)
+                            }
+                            .font(.caption.weight(.semibold))
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 5)
+                            .background(Color.orange.opacity(0.16), in: Capsule())
+                            .foregroundStyle(Color.orange)
+                        }
+
+                        if let range = state.selectedTimeRange {
+                            HStack(spacing: 5) {
+                                Image(systemName: "clock")
+                                Text(String(format: "%.2fs–%.2fs", range.lowerBound, range.upperBound))
+                                Button {
+                                    state.selectedTimeRange = nil
+                                } label: {
+                                    Image(systemName: "xmark.circle.fill")
+                                }
+                                .buttonStyle(.plain)
+                            }
+                            .font(.caption.weight(.semibold))
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 5)
+                            .background(Color.teal.opacity(0.16), in: Capsule())
+                            .foregroundStyle(Color.teal)
+                        }
                     }
                 }
 
