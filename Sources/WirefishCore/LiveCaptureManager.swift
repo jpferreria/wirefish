@@ -40,7 +40,9 @@ public actor LiveCaptureManager {
     /// to a temporary `.pcapng` file and into `tshark -r -` for real-time `PacketSummary` batches.
     public func startLiveCapture(
         interface: NetworkInterface,
-        binaries: WiresharkBinaries
+        binaries: WiresharkBinaries,
+        tlsKeylogPath: String? = nil,
+        maxCaptureFileMB: Int = 0
     ) throws -> (fileURL: URL, stream: AsyncThrowingStream<[PacketSummary], Error>) {
         guard let dumpcapURL = binaries.dumpcapURL, let tsharkURL = binaries.tsharkURL else {
             throw CaptureError.missingBinaries
@@ -69,7 +71,7 @@ public actor LiveCaptureManager {
 
         let tshark = Process()
         tshark.executableURL = tsharkURL
-        tshark.arguments = TsharkFieldExtractor.baseArguments(inputPath: "-")
+        tshark.arguments = TsharkFieldExtractor.baseArguments(inputPath: "-", tlsKeylogPath: tlsKeylogPath)
         let tsharkIn = Pipe()
         let tsharkOut = Pipe()
         let tsharkErr = Pipe()
@@ -98,16 +100,21 @@ public actor LiveCaptureManager {
             _ = tsharkErr.fileHandleForReading.readDataToEndOfFile()
         }
 
-        // Tee dumpcap stdout -> temp capture file + tshark stdin.
+        // Tee dumpcap stdout -> temp capture file (respecting disk cap) + tshark stdin.
         let dumpRead = dumpcapOut.fileHandleForReading
         let tsharkWrite = tsharkIn.fileHandleForWriting
+        let maxBytes: Int64 = maxCaptureFileMB > 0 ? Int64(maxCaptureFileMB) * 1_048_576 : 0
         feedTask = Task.detached(priority: .userInitiated) {
+            var writtenBytes: Int64 = 0
             while !Task.isCancelled {
                 let chunk = dumpRead.availableData
                 if chunk.isEmpty {
                     break
                 }
-                try? fileHandle.write(contentsOf: chunk)
+                if maxBytes == 0 || writtenBytes < maxBytes {
+                    try? fileHandle.write(contentsOf: chunk)
+                    writtenBytes += Int64(chunk.count)
+                }
                 try? tsharkWrite.write(contentsOf: chunk)
             }
             try? fileHandle.synchronize()

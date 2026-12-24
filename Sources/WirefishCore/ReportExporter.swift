@@ -14,16 +14,54 @@ public enum ExportError: Error, LocalizedError, Sendable {
 /// Saves full or filtered `.pcapng` captures and renders shareable Markdown incident reports.
 public enum ReportExporter {
     /// Exports either the full capture (fast file copy) or a display-filtered `.pcapng` subset via `tshark`.
+    /// When `comments` are provided with `editcapURL` and no display filter changes frame numbers,
+    /// packet bookmarks/notes are embedded natively as `.pcapng` frame comments.
     public static func exportCapture(
         tsharkURL: URL,
         sourceURL: URL,
         destinationURL: URL,
-        displayFilter: String?
+        displayFilter: String?,
+        comments: [Int: String] = [:],
+        editcapURL: URL? = nil
     ) async throws {
         let trimmedFilter = displayFilter?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         try await Task.detached(priority: .userInitiated) {
             let fm = FileManager.default
             if trimmedFilter.isEmpty {
+                let nonEmptyComments = comments.filter { !$0.value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+                if !nonEmptyComments.isEmpty, let editcapURL {
+                    let tempOut = fm.temporaryDirectory.appendingPathComponent("wirefish-comments-\(UUID().uuidString).pcapng")
+                    defer { try? fm.removeItem(at: tempOut) }
+
+                    var args = ["-F", "pcapng", "--preserve-packet-comments"]
+                    for (frame, note) in nonEmptyComments.sorted(by: { $0.key < $1.key }) {
+                        args.append("-a")
+                        args.append("\(frame):\(note)")
+                    }
+                    args.append(sourceURL.path)
+                    args.append(tempOut.path)
+
+                    let process = Process()
+                    process.executableURL = editcapURL
+                    process.arguments = args
+                    let stderr = Pipe()
+                    process.standardOutput = Pipe()
+                    process.standardError = stderr
+                    try process.run()
+                    let errData = stderr.fileHandleForReading.readDataToEndOfFile()
+                    process.waitUntilExit()
+
+                    if process.terminationStatus != 0 {
+                        let msg = String(data: errData, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines)
+                        throw ExportError.tsharkFailed(msg?.isEmpty == false ? msg! : "editcap exited with status \(process.terminationStatus)")
+                    }
+                    if fm.fileExists(atPath: destinationURL.path) {
+                        try fm.removeItem(at: destinationURL)
+                    }
+                    try fm.moveItem(at: tempOut, to: destinationURL)
+                    return
+                }
+
                 if sourceURL.standardizedFileURL == destinationURL.standardizedFileURL {
                     return
                 }

@@ -10,7 +10,7 @@
 
 ## Download
 
-- **[Download Wirefish v0.3.0 (.dmg)](https://github.com/jpferreria/wirefish/releases/download/v0.3.0/Wirefish-0.3.0.dmg)**
+- **[Download Wirefish v0.4.0 (.dmg)](https://github.com/jpferreria/wirefish/releases/download/v0.4.0/Wirefish-0.4.0.dmg)**
 - [View all GitHub Releases](https://github.com/jpferreria/wirefish/releases)
 
 Open the `.dmg` and drag **Wirefish** into **Applications**. Requires macOS 14+ and local Wireshark CLI tools (`brew install wireshark`).
@@ -27,6 +27,11 @@ Open the `.dmg` and drag **Wirefish** into **Applications**. Requires macOS 14+ 
 - **Interactive Traffic Timeline & Latency Waterfall**: Drag across the live traffic/problem sparkline to zoom into spikes, and inspect visual `DNS → TCP Connect → TLS Handshake → First Reply` waterfalls inside the Inspector.
 - **1-Click Diagnostic Playbooks**: Instant shortcuts for *Why is my internet slow?*, *Why did a connection fail?*, *What's on my Wi-Fi?*, and *Check for unencrypted leaks*.
 - **Optional AI Deep Diagnosis (Privacy-First)**: Connect local **Ollama**, **Gemini API**, or any **OpenAI-compatible** endpoint (keys stored in macOS Keychain) with a mandatory **Redaction Preview** that strips payloads, headers, query values, and optionally anonymizes IPv4/IPv6 before anything is sent.
+- **Guided HTTPS Inspection (`SSLKEYLOGFILE`)**: Launch an isolated browser session or copy a `curl` command to decrypt your own local HTTPS traffic in `tshark` & `sharkd` without a MITM proxy.
+- **Ring Buffer & Auto-Stop Triggers**: Cap memory packet counts and capture file size on disk, and auto-pause live capture on TCP Reset, HTTP 5xx, High-Risk Security Alert, or packet limit.
+- **Packet Bookmarks & `.pcapng` Notes**: Pin and annotate packets using `sharkd` comments, persisted natively into exported `.pcapng` files via `editcap`.
+- **Selectable Learning Scenarios**: Four built-in `.pcap` scenarios (*All-in-One Guided Tour*, *Flaky Wi-Fi & Packet Loss*, *Blocked Port & Port Scan*, *Unencrypted Login Risk*).
+- **macOS Menu Bar Mini-Monitor**: Live capture status, unread alert badge, quick Start/Stop, recent alerts, and scenario shortcuts right from the menu bar.
 - **Export & Shareable Incident Reports**: Save full or filtered `.pcapng` captures (`⌘S` / `⇧⌘S`) and copy plain-English or IP-anonymized Markdown incident reports.
 - **Suspicious Activity Alerts & macOS Notifications**: Offline live-capture detector for plaintext credentials, ARP spoofing, port scans, risky legacy ports, direct-to-IP connections, suspicious DNS patterns, and large background uploads — with Alert Bell history, toast banners, **Trust / Ignore** allowlists, sensitivity presets (`Quiet` / `Balanced` / `Strict`), and default macOS notification sound (toggleable to silent visual banners).
 - **Interactive Demo Capture**: Built-in `.pcap` generator lets you explore ARP, DNS, HTTPS/TLS 1.3, unencrypted HTTP, `NXDOMAIN`, TCP Retransmissions, TCP `RST`, and Ping with zero root privileges.
@@ -57,7 +62,7 @@ chmod +x scripts/build-app.sh
 ./scripts/build-app.sh
 open dist/Wirefish.app
 
-# Package a distributable .dmg in dist/Wirefish-0.3.0.dmg
+# Package a distributable .dmg in dist/Wirefish-0.4.0.dmg
 chmod +x scripts/build-dmg.sh
 ./scripts/build-dmg.sh
 ```

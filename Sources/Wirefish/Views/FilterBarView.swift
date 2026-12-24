@@ -71,6 +71,28 @@ struct FilterBarView: View {
                             .foregroundStyle(Color.orange)
                         }
 
+                        if !state.bookmarks.isEmpty || state.showBookmarkedOnly {
+                            Button {
+                                state.showBookmarkedOnly.toggle()
+                            } label: {
+                                HStack(spacing: 4) {
+                                    Image(systemName: "bookmark.fill")
+                                    Text("Bookmarked")
+                                    Text("\(state.bookmarks.count)")
+                                        .font(.caption2.monospacedDigit())
+                                }
+                                .font(.caption.weight(.semibold))
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 5)
+                                .background(
+                                    state.showBookmarkedOnly ? Color.yellow.opacity(0.32) : Color(nsColor: .controlBackgroundColor),
+                                    in: Capsule()
+                                )
+                                .foregroundStyle(state.showBookmarkedOnly ? Color.primary : Color.orange)
+                            }
+                            .buttonStyle(.plain)
+                        }
+
                         if let range = state.selectedTimeRange {
                             HStack(spacing: 5) {
                                 Image(systemName: "clock")

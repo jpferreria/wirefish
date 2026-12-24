@@ -747,4 +747,169 @@ struct WirefishCoreTests {
         let openaiText = try AIExplanationService.parseResponseText(data: openaiData, provider: .openAICompatible)
         #expect(openaiText == "Traffic appears normal.")
     }
+
+    @Test("HTTPSInspectionHelper manages keylog files and sharkd accepts tls.keylog_file")
+    func testHTTPSInspectionHelperAndSharkdKeylogConf() async throws {
+        let binaries = WiresharkToolchain.detect()
+        let sharkdURL = try #require(binaries.sharkdURL)
+
+        let tempKeylog = FileManager.default.temporaryDirectory
+            .appendingPathComponent("wirefish-keylog-\(UUID().uuidString)/sslkeylog.log")
+        defer { try? FileManager.default.removeItem(at: tempKeylog.deletingLastPathComponent()) }
+
+        _ = try HTTPSInspectionHelper.ensureKeylogFileExists(at: tempKeylog.path)
+        #expect(FileManager.default.fileExists(atPath: tempKeylog.path))
+        #expect(HTTPSInspectionHelper.keyEntryCount(at: tempKeylog.path) == 0)
+
+        let sample = "# Comment\nCLIENT_RANDOM abcdef 012345\nCLIENT_HANDSHAKE_TRAFFIC_SECRET 111 222\n"
+        try Data(sample.utf8).write(to: tempKeylog)
+        #expect(HTTPSInspectionHelper.keyEntryCount(at: tempKeylog.path) == 2)
+
+        let curlCmd = HTTPSInspectionHelper.curlSnippet(keylogPath: tempKeylog.path)
+        #expect(curlCmd.contains("SSLKEYLOGFILE="))
+
+        let client = SharkdClient(binaryURL: sharkdURL)
+        try await client.start()
+        try await client.setTLSKeylogFile(tempKeylog.path)
+        await client.stop()
+
+        try HTTPSInspectionHelper.clearKeylogFile(at: tempKeylog.path)
+        #expect(HTTPSInspectionHelper.keyEntryCount(at: tempKeylog.path) == 0)
+    }
+
+    @Test("CaptureAutoStopEvaluator triggers on RST, HTTP 5xx, High Alert, and packet cap")
+    func testCaptureAutoStopEvaluator() {
+        let rstPkt = PacketSummary(
+            number: 5, timeRelative: 1.0, source: "1.1.1.1", destination: "192.168.1.24",
+            protocolName: "TCP", length: 54, info: "RST", tcpFlags: "······A··R··",
+            severity: .error, category: .error, humanSummary: "RST"
+        )
+        let http500 = PacketSummary(
+            number: 6, timeRelative: 1.1, source: "1.1.1.1", destination: "192.168.1.24",
+            protocolName: "HTTP", length: 120, info: "500 Internal Error", httpStatusCode: 500,
+            severity: .error, category: .error, humanSummary: "500"
+        )
+        let highAlert = SecurityAlert(
+            dedupeKey: "k", rule: .portScan, severity: .high, title: "Port scan",
+            summary: "Scan", details: "Details", falsePositiveNote: "Note",
+            source: "192.168.1.99", destination: "192.168.1.24", packetNumbers: [7], displayFilter: "tcp"
+        )
+
+        #expect(CaptureAutoStopEvaluator.evaluate(newPackets: [rstPkt], newAlerts: [], totalCapturedCount: 1, limits: CaptureLimits()) == nil)
+
+        let rstMatch = CaptureAutoStopEvaluator.evaluate(
+            newPackets: [rstPkt], newAlerts: [], totalCapturedCount: 1,
+            limits: CaptureLimits(autoStopOnTCPReset: true)
+        )
+        #expect(rstMatch?.frameNumber == 5)
+
+        let httpMatch = CaptureAutoStopEvaluator.evaluate(
+            newPackets: [http500], newAlerts: [], totalCapturedCount: 1,
+            limits: CaptureLimits(autoStopOnHTTP5xx: true)
+        )
+        #expect(httpMatch?.frameNumber == 6)
+
+        let alertMatch = CaptureAutoStopEvaluator.evaluate(
+            newPackets: [], newAlerts: [highAlert], totalCapturedCount: 1,
+            limits: CaptureLimits(autoStopOnHighSecurityAlert: true)
+        )
+        #expect(alertMatch?.frameNumber == 7)
+
+        let countMatch = CaptureAutoStopEvaluator.evaluate(
+            newPackets: [rstPkt], newAlerts: [], totalCapturedCount: 500,
+            limits: CaptureLimits(autoStopAfterPackets: 500)
+        )
+        #expect(countMatch != nil)
+    }
+
+    @Test("Packet comments round-trip through sharkd setcomment and editcap pcapng export")
+    func testPacketCommentsRoundTripWithSharkdAndEditcap() async throws {
+        let binaries = WiresharkToolchain.detect()
+        let tsharkURL = try #require(binaries.tsharkURL)
+        let sharkdURL = try #require(binaries.sharkdURL)
+        let editcapURL = try #require(binaries.editcapURL)
+
+        let srcURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("wirefish-comment-src-\(UUID().uuidString).pcap")
+        let dstURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("wirefish-comment-dst-\(UUID().uuidString).pcapng")
+        defer {
+            try? FileManager.default.removeItem(at: srcURL)
+            try? FileManager.default.removeItem(at: dstURL)
+        }
+
+        try DemoPcapGenerator.generateScenario(.allInOne, at: srcURL)
+
+        // Export with embedded pcapng comment using editcap
+        try await ReportExporter.exportCapture(
+            tsharkURL: tsharkURL,
+            sourceURL: srcURL,
+            destinationURL: dstURL,
+            displayFilter: nil,
+            comments: [1: "Router ARP check"],
+            editcapURL: editcapURL
+        )
+
+        let extracted = try await TsharkFieldExtractor.extractFile(tsharkURL: tsharkURL, fileURL: dstURL)
+        let frame1 = try #require(extracted.first { $0.number == 1 })
+        #expect(frame1.comment == "Router ARP check")
+
+        // Verify sharkd reads and updates comments
+        let client = SharkdClient(binaryURL: sharkdURL)
+        try await client.start()
+        try await client.load(fileURL: dstURL)
+        let detail1 = try await client.frameDetail(number: 1)
+        #expect(detail1.comment == "Router ARP check")
+        try await client.setComment(frame: 2, comment: "Router replied")
+        let detail2 = try await client.frameDetail(number: 2)
+        #expect(detail2.comment == "Router replied")
+        await client.stop()
+    }
+
+    @Test("All 4 DemoScenario learning captures are valid and emit expected diagnostic signals")
+    func testAllLearningScenariosGenerateValidPcaps() async throws {
+        let binaries = WiresharkToolchain.detect()
+        let tsharkURL = try #require(binaries.tsharkURL)
+
+        for scenario in DemoScenario.allCases {
+            let tempURL = FileManager.default.temporaryDirectory
+                .appendingPathComponent("wirefish-scenario-\(scenario.rawValue)-\(UUID().uuidString).pcap")
+            defer { try? FileManager.default.removeItem(at: tempURL) }
+
+            try DemoPcapGenerator.generateScenario(scenario, at: tempURL)
+
+            let malformed = WiresharkToolchain.runSync(
+                executable: tsharkURL,
+                arguments: ["-r", tempURL.path, "-Y", "_ws.malformed"]
+            ) ?? ""
+            #expect(malformed.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+
+            let packets = try await TsharkFieldExtractor.extractFile(tsharkURL: tsharkURL, fileURL: tempURL)
+            #expect(!packets.isEmpty)
+
+            switch scenario {
+            case .allInOne:
+                #expect(packets.count == 23)
+            case .flakyWiFi:
+                let hasRetrans = packets.contains { $0.isRetransmission }
+                let hasDupAck = packets.contains { $0.isDuplicateAck }
+                #expect(hasRetrans)
+                #expect(hasDupAck)
+            case .firewallBlocked:
+                let hasNX = packets.contains { $0.dnsRcode == 3 }
+                let hasRST = packets.contains { ($0.tcpFlags ?? "").contains("R") }
+                var detector = SuspiciousActivityDetector()
+                let (alerts, _) = detector.ingest(packets: packets, localContext: .empty, settings: AlertSettings(sensitivity: .strict))
+                let hasScan = alerts.contains { $0.rule == .portScan }
+                #expect(hasNX)
+                #expect(hasRST)
+                #expect(hasScan)
+            case .unencryptedLogin:
+                let hasAuth = packets.contains { $0.hasHTTPAuthorization }
+                let hasTelnet = packets.contains { $0.destinationPort == 23 || $0.sourcePort == 23 }
+                #expect(hasAuth)
+                #expect(hasTelnet)
+            }
+        }
+    }
 }

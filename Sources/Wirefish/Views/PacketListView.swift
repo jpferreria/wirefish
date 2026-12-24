@@ -22,11 +22,18 @@ struct PacketListView: View {
                 }
             )) {
                 TableColumn("#") { packet in
-                    Text("\(packet.number)")
-                        .font(.caption.monospacedDigit())
-                        .foregroundStyle(.secondary)
+                    HStack(spacing: 3) {
+                        if state.bookmarks[packet.number] != nil {
+                            Image(systemName: "bookmark.fill")
+                                .font(.system(size: 9))
+                                .foregroundStyle(.orange)
+                        }
+                        Text("\(packet.number)")
+                            .font(.caption.monospacedDigit())
+                            .foregroundStyle(.secondary)
+                    }
                 }
-                .width(min: 36, ideal: 44, max: 58)
+                .width(min: 44, ideal: 52, max: 66)
 
                 TableColumn("Time") { packet in
                     Text(String(format: "%.3fs", packet.timeRelative))

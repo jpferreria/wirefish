@@ -21,6 +21,12 @@ struct ContentView: View {
         .sheet(isPresented: $state.showAlertSettingsSheet) {
             AlertSettingsSheet(state: state)
         }
+        .sheet(isPresented: $state.showHTTPSInspectionSheet) {
+            HTTPSInspectionSheet(state: state)
+        }
+        .sheet(isPresented: $state.showCaptureOptionsSheet) {
+            CaptureOptionsSheet(state: state)
+        }
         .sheet(item: $state.aiDiagnosisRequest) { target in
             AIDiagnosisSheet(state: state, target: target)
         }
@@ -52,6 +58,23 @@ struct ContentView: View {
                 .padding(.horizontal, 12)
                 .padding(.vertical, 8)
                 .background(Color.orange.opacity(0.14))
+            }
+
+            if let notice = state.autoStopNotice {
+                HStack(spacing: 8) {
+                    Image(systemName: "pause.circle.fill")
+                        .foregroundStyle(.blue)
+                    Text(notice)
+                        .font(.callout.weight(.medium))
+                    Spacer()
+                    Button("Dismiss") {
+                        state.autoStopNotice = nil
+                    }
+                    .controlSize(.small)
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 8)
+                .background(Color.blue.opacity(0.12))
             }
 
             if let toast = state.activeToastAlert {
@@ -165,12 +188,18 @@ struct ContentView: View {
             }
             .help("Open a .pcap or .pcapng file")
 
-            Button {
-                Task { await state.loadInteractiveDemo() }
+            Menu {
+                ForEach(DemoScenario.allCases) { scenario in
+                    Button {
+                        Task { await state.loadInteractiveDemo(scenario: scenario) }
+                    } label: {
+                        Label(scenario.title, systemImage: scenario.symbolName)
+                    }
+                }
             } label: {
                 Label("Demo", systemImage: "sparkles")
             }
-            .help("Open the built-in interactive demo capture")
+            .help("Open a built-in interactive learning scenario")
         }
 
         ToolbarItem(placement: .principal) {

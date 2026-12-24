@@ -5,6 +5,7 @@ public struct WiresharkBinaries: Sendable, Hashable {
     public let dumpcapURL: URL?
     public let tsharkURL: URL?
     public let sharkdURL: URL?
+    public let editcapURL: URL?
     public let version: String?
     public let hasCapturePermission: Bool
     public let hasChmodBPFInstalled: Bool
@@ -13,6 +14,7 @@ public struct WiresharkBinaries: Sendable, Hashable {
         dumpcapURL: URL?,
         tsharkURL: URL?,
         sharkdURL: URL?,
+        editcapURL: URL? = nil,
         version: String?,
         hasCapturePermission: Bool,
         hasChmodBPFInstalled: Bool
@@ -20,6 +22,7 @@ public struct WiresharkBinaries: Sendable, Hashable {
         self.dumpcapURL = dumpcapURL
         self.tsharkURL = tsharkURL
         self.sharkdURL = sharkdURL
+        self.editcapURL = editcapURL
         self.version = version
         self.hasCapturePermission = hasCapturePermission
         self.hasChmodBPFInstalled = hasChmodBPFInstalled
@@ -283,6 +286,7 @@ public struct PacketSummary: Sendable, Hashable, Identifiable {
     public let processName: String?
     public let processPID: Int32?
     public let appBundlePath: String?
+    public let comment: String?
 
     public init(
         number: Int,
@@ -320,7 +324,8 @@ public struct PacketSummary: Sendable, Hashable, Identifiable {
         streamId: String? = nil,
         processName: String? = nil,
         processPID: Int32? = nil,
-        appBundlePath: String? = nil
+        appBundlePath: String? = nil,
+        comment: String? = nil
     ) {
         self.number = number
         self.timeRelative = timeRelative
@@ -358,6 +363,7 @@ public struct PacketSummary: Sendable, Hashable, Identifiable {
         self.processName = processName
         self.processPID = processPID
         self.appBundlePath = appBundlePath
+        self.comment = comment
     }
 
     public func withHostnames(
@@ -403,7 +409,8 @@ public struct PacketSummary: Sendable, Hashable, Identifiable {
             streamId: streamId,
             processName: processName ?? self.processName,
             processPID: processPID ?? self.processPID,
-            appBundlePath: appBundlePath ?? self.appBundlePath
+            appBundlePath: appBundlePath ?? self.appBundlePath,
+            comment: comment
         )
     }
 }
@@ -462,17 +469,20 @@ public struct PacketDetail: Sendable, Hashable {
     public let tree: [ProtocolTreeNode]
     public let rawBytes: Data?
     public let followOptions: [FollowOption]
+    public let comment: String?
 
     public init(
         frameNumber: Int,
         tree: [ProtocolTreeNode],
         rawBytes: Data?,
-        followOptions: [FollowOption]
+        followOptions: [FollowOption],
+        comment: String? = nil
     ) {
         self.frameNumber = frameNumber
         self.tree = tree
         self.rawBytes = rawBytes
         self.followOptions = followOptions
+        self.comment = comment
     }
 }
 

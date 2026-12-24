@@ -38,6 +38,7 @@ public enum TsharkFieldExtractor {
         static let arpSrcIP = 31
         static let arpSrcMAC = 32
         static let httpAuthorization = 33
+        static let frameComment = 34
     }
 
     public static let fields: [String] = [
@@ -74,17 +75,25 @@ public enum TsharkFieldExtractor {
         "eth.src",
         "arp.src.proto_ipv4",
         "arp.src.hw_mac",
-        "http.authorization"
+        "http.authorization",
+        "frame.comment"
     ]
 
-    public static func baseArguments(inputPath: String) -> [String] {
-        var args = [
+    public static func baseArguments(inputPath: String, tlsKeylogPath: String? = nil) -> [String] {
+        var args: [String] = []
+        if let keylog = tlsKeylogPath?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !keylog.isEmpty,
+           FileManager.default.fileExists(atPath: keylog) {
+            args.append("-o")
+            args.append("tls.keylog_file:\(keylog)")
+        }
+        args.append(contentsOf: [
             "-r", inputPath,
             "-l",
             "-T", "fields",
             "-E", "separator=\t",
             "-E", "occurrence=f"
-        ]
+        ])
         for field in fields {
             args.append("-e")
             args.append(field)
@@ -93,11 +102,11 @@ public enum TsharkFieldExtractor {
     }
 
     /// Reads an offline `.pcap` or `.pcapng` file completely using `tshark`.
-    public static func extractFile(tsharkURL: URL, fileURL: URL) async throws -> [PacketSummary] {
+    public static func extractFile(tsharkURL: URL, fileURL: URL, tlsKeylogPath: String? = nil) async throws -> [PacketSummary] {
         try await Task.detached(priority: .userInitiated) {
             let process = Process()
             process.executableURL = tsharkURL
-            process.arguments = baseArguments(inputPath: fileURL.path)
+            process.arguments = baseArguments(inputPath: fileURL.path, tlsKeylogPath: tlsKeylogPath)
 
             let stdout = Pipe()
             let stderr = Pipe()
@@ -181,6 +190,7 @@ public enum TsharkFieldExtractor {
         let arpSrcMAC = optString(Col.arpSrcMAC)
         // Only record presence of an Authorization header; never store raw credentials.
         let hasHTTPAuthorization = !col(Col.httpAuthorization).isEmpty
+        let frameComment = optString(Col.frameComment)
 
         let severity = classifySeverity(
             protocolName: protocolName,
@@ -253,7 +263,8 @@ public enum TsharkFieldExtractor {
             severity: severity,
             category: category,
             humanSummary: humanSummary,
-            streamId: streamId
+            streamId: streamId,
+            comment: frameComment
         )
     }
 

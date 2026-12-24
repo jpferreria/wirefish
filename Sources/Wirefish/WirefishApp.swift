@@ -14,7 +14,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
-        true
+        false
     }
 }
 
@@ -24,7 +24,7 @@ struct WirefishApp: App {
     @State private var appState = AppState()
 
     var body: some Scene {
-        WindowGroup("Wirefish") {
+        WindowGroup("Wirefish", id: "main") {
             ContentView(state: appState)
                 .frame(minWidth: 1020, minHeight: 660)
                 .onAppear {
@@ -43,6 +43,14 @@ struct WirefishApp: App {
                     Task { await appState.loadInteractiveDemo() }
                 }
                 .keyboardShortcut("d", modifiers: [.command, .shift])
+
+                Menu("Learning Scenarios") {
+                    ForEach(DemoScenario.allCases) { scenario in
+                        Button(scenario.title) {
+                            Task { await appState.loadInteractiveDemo(scenario: scenario) }
+                        }
+                    }
+                }
 
                 Divider()
 
@@ -85,6 +93,16 @@ struct WirefishApp: App {
                 Button("AI Deep Diagnosis Settings…") {
                     appState.openAISettings()
                 }
+
+                Divider()
+
+                Button("Guided HTTPS Inspection (SSLKEYLOGFILE)…") {
+                    appState.showHTTPSInspectionSheet = true
+                }
+
+                Button("Ring Buffer & Auto-Stop…") {
+                    appState.showCaptureOptionsSheet = true
+                }
             }
 
             CommandMenu("Playbooks") {
@@ -122,7 +140,25 @@ struct WirefishApp: App {
                     appState.showProFilterBar.toggle()
                 }
                 .keyboardShortcut("f", modifiers: [.command, .shift])
+
+                Toggle("Show Menu Bar Mini-Monitor", isOn: Binding(
+                    get: { appState.showMenuBarMonitor },
+                    set: {
+                        appState.showMenuBarMonitor = $0
+                        appState.saveMenuBarPreference()
+                    }
+                ))
             }
+        }
+
+        MenuBarExtra(
+            "Wirefish",
+            systemImage: appState.unreadAlertCount > 0
+                ? "exclamationmark.shield.fill"
+                : (appState.isCapturing ? "record.circle.fill" : "waveform.path.ecg"),
+            isInserted: $appState.showMenuBarMonitor
+        ) {
+            MenuBarMonitorView(state: appState)
         }
     }
 }

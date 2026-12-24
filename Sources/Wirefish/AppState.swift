@@ -32,6 +32,9 @@ final class AppState {
     private var sharkdLoadedFileURL: URL?
     private static let alertSettingsDefaultsKey = "wirefish.alertSettings"
     private static let aiSettingsDefaultsKey = "wirefish.aiSettings"
+    private static let httpsConfigDefaultsKey = "wirefish.httpsConfig"
+    private static let captureLimitsDefaultsKey = "wirefish.captureLimits"
+    private static let showMenuBarDefaultsKey = "wirefish.showMenuBarMonitor"
 
     // Session & Capture State
     var hasSession = false
@@ -55,6 +58,7 @@ final class AppState {
     var selectedTimeRange: ClosedRange<Double>?
     var searchText = ""
     var selectedAppFilter: String?
+    var showBookmarkedOnly = false
     var showProFilterBar = false
     var proDisplayFilter = ""
     var proFilterValidationError: String?
@@ -72,8 +76,18 @@ final class AppState {
     var showSetupSheet = false
     var showAlertsPopover = false
     var showAlertSettingsSheet = false
+    var showHTTPSInspectionSheet = false
+    var showCaptureOptionsSheet = false
     var followStreamResult: FollowStreamResult?
     var followStreamError: String?
+
+    // Tier 3: HTTPS Inspection, Ring Buffer / Auto-Stop, Bookmarks & Menu Bar
+    var httpsConfig = HTTPSInspectionConfig()
+    var captureLimits = CaptureLimits()
+    var showMenuBarMonitor = true
+    var bookmarks: [Int: String] = [:]
+    var autoStopNotice: String?
+    private var totalLivePacketsSeen = 0
 
     // Security Alerts & Notifications
     var alertSettings = AlertSettings()
@@ -135,6 +149,9 @@ final class AppState {
             if let appFilter = selectedAppFilter {
                 let effectiveName = packet.processName?.isEmpty == false ? packet.processName! : "System / Background"
                 if effectiveName != appFilter { return false }
+            }
+            if showBookmarkedOnly && bookmarks[packet.number] == nil {
+                return false
             }
             guard activePreset.matches(packet) else { return false }
             let q = searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
@@ -210,6 +227,7 @@ final class AppState {
     func bootstrap() {
         loadAlertSettings()
         loadAISettings()
+        loadTier3Settings()
         notificationService.onSelectAlert = { [weak self] alertID in
             guard let self, let alert = self.alerts.first(where: { $0.id == alertID }) else { return }
             self.inspectAlert(alert)
@@ -248,6 +266,10 @@ final class AppState {
         selectedTimeRange = nil
         searchText = ""
         selectedAppFilter = nil
+        showBookmarkedOnly = false
+        bookmarks = [:]
+        autoStopNotice = nil
+        totalLivePacketsSeen = 0
         proDisplayFilter = ""
         proFilteredPacketNumbers = nil
         proFilterValidationError = nil
@@ -276,15 +298,27 @@ final class AppState {
         }
     }
 
-    func loadInteractiveDemo() async {
+    func loadInteractiveDemo(scenario: DemoScenario = .allInOne) async {
         let demoDir = FileManager.default.temporaryDirectory.appendingPathComponent("WirefishDemo", isDirectory: true)
-        let demoURL = demoDir.appendingPathComponent("wirefish-interactive-demo.pcap")
+        let demoURL = demoDir.appendingPathComponent("wirefish-\(scenario.rawValue).pcap")
         do {
-            try DemoPcapGenerator.generateDemoCapture(at: demoURL)
-            await openCaptureFile(demoURL, customTitle: "Interactive Demo Capture")
+            try DemoPcapGenerator.generateScenario(scenario, at: demoURL)
+            await openCaptureFile(demoURL, customTitle: "Demo: \(scenario.title)")
         } catch {
             errorBanner = "Could not create demo capture: \(error.localizedDescription)"
         }
+    }
+
+    var effectiveTLSKeylogPath: String? {
+        guard httpsConfig.isEnabled else { return nil }
+        let path = httpsConfig.keylogFilePath.trimmingCharacters(in: .whitespacesAndNewlines)
+        return path.isEmpty ? nil : path
+    }
+
+    func reloadCurrentCaptureWithKeylog() async {
+        guard let url = activeFileURL else { return }
+        let title = sessionTitle
+        await openCaptureFile(url, customTitle: title)
     }
 
     func openCaptureFile(_ url: URL, customTitle: String? = nil) async {
@@ -297,6 +331,7 @@ final class AppState {
         await stopLiveCaptureIfRunning()
         isLoading = true
         errorBanner = nil
+        autoStopNotice = nil
         hasSession = true
         sessionTitle = customTitle ?? url.lastPathComponent
         activeFileURL = url
@@ -305,10 +340,21 @@ final class AppState {
         selectedPacketDetail = nil
         selectedByteRange = nil
         proFilteredPacketNumbers = nil
+        showBookmarkedOnly = false
 
         do {
-            let extracted = try await TsharkFieldExtractor.extractFile(tsharkURL: tsharkURL, fileURL: url)
+            let extracted = try await TsharkFieldExtractor.extractFile(
+                tsharkURL: tsharkURL,
+                fileURL: url,
+                tlsKeylogPath: effectiveTLSKeylogPath
+            )
             rawPackets = extracted
+            bookmarks = [:]
+            for pkt in extracted {
+                if let comment = pkt.comment, !comment.isEmpty {
+                    bookmarks[pkt.number] = comment
+                }
+            }
             rebuildEnrichedState()
             // Populate Alert Bell silently for offline/demo files (no macOS notification banners).
             detector.reset()
@@ -320,6 +366,7 @@ final class AppState {
             alerts = offlineAlerts
             activeToastAlert = nil
             if let sharkd {
+                try? await sharkd.setTLSKeylogFile(effectiveTLSKeylogPath)
                 try await sharkd.load(fileURL: url)
                 sharkdLoadedFileURL = url
             }
@@ -368,6 +415,10 @@ final class AppState {
         sharkdLoadedFileURL = nil
         proFilteredPacketNumbers = nil
         alerts = []
+        bookmarks = [:]
+        showBookmarkedOnly = false
+        autoStopNotice = nil
+        totalLivePacketsSeen = 0
         activeToastAlert = nil
         toastDismissTask?.cancel()
         detector.reset()
@@ -379,7 +430,15 @@ final class AppState {
         }
 
         do {
-            let (fileURL, stream) = try await captureManager.startLiveCapture(interface: iface, binaries: binaries)
+            if let sharkd {
+                try? await sharkd.setTLSKeylogFile(effectiveTLSKeylogPath)
+            }
+            let (fileURL, stream) = try await captureManager.startLiveCapture(
+                interface: iface,
+                binaries: binaries,
+                tlsKeylogPath: effectiveTLSKeylogPath,
+                maxCaptureFileMB: captureLimits.maxCaptureFileMB
+            )
             activeFileURL = fileURL
             statusMessage = "Listening on \(iface.displayName)…"
 
@@ -434,24 +493,28 @@ final class AppState {
 
     private func appendLiveBatch(_ batch: [PacketSummary]) {
         let previousCount = rawPackets.count
+        totalLivePacketsSeen += batch.count
         rawPackets.append(contentsOf: batch)
         var dropped = 0
-        // Keep up to 10,000 live packets in memory for smooth UI responsiveness.
-        if rawPackets.count > 10_000 {
-            dropped = rawPackets.count - 10_000
+        let memCap = max(1_000, captureLimits.maxMemoryPackets)
+        if rawPackets.count > memCap {
+            dropped = rawPackets.count - memCap
             rawPackets.removeFirst(dropped)
         }
         rebuildEnrichedState()
 
         // Evaluate only the newly appended packets so earlier packets aren't double-counted.
         let newSliceStart = max(0, previousCount - dropped)
+        var newlyEnriched: [PacketSummary] = []
+        var freshAlerts: [SecurityAlert] = []
         if newSliceStart < packets.count {
-            let newEnriched = Array(packets[newSliceStart...])
+            newlyEnriched = Array(packets[newSliceStart...])
             let (newAlerts, allAlerts) = detector.ingest(
-                packets: newEnriched,
+                packets: newlyEnriched,
                 localContext: localNetworkContext,
                 settings: alertSettings
             )
+            freshAlerts = newAlerts
             alerts = allAlerts
             for alert in newAlerts {
                 showToast(for: alert)
@@ -459,6 +522,20 @@ final class AppState {
                     notificationService.sendNotification(for: alert, playSound: alertSettings.playSound)
                 }
             }
+        }
+
+        if let trigger = CaptureAutoStopEvaluator.evaluate(
+            newPackets: newlyEnriched,
+            newAlerts: freshAlerts,
+            totalCapturedCount: totalLivePacketsSeen,
+            limits: captureLimits
+        ) {
+            autoStopNotice = trigger.reason
+            if let frameNum = trigger.frameNumber,
+               let matchPkt = packets.first(where: { $0.number == frameNum }) {
+                selectPacket(matchPkt)
+            }
+            Task { await stopLiveCaptureIfRunning() }
         }
 
         statusMessage = "Capturing · \(packets.count) packets"
@@ -640,7 +717,9 @@ final class AppState {
                         tsharkURL: tsharkURL,
                         sourceURL: sourceURL,
                         destinationURL: destURL,
-                        displayFilter: displayFilter
+                        displayFilter: displayFilter,
+                        comments: bookmarks,
+                        editcapURL: binaries.editcapURL
                     )
                     statusMessage = "Exported \(destURL.lastPathComponent)"
                 } catch {
@@ -790,6 +869,63 @@ final class AppState {
 
     func openAISettings() {
         aiDiagnosisRequest = .settingsOnly
+    }
+
+    // MARK: - Tier 3 Settings, Bookmarks & Notes
+
+    func loadTier3Settings() {
+        if let data = UserDefaults.standard.data(forKey: Self.httpsConfigDefaultsKey),
+           let decoded = try? JSONDecoder().decode(HTTPSInspectionConfig.self, from: data) {
+            httpsConfig = decoded
+        }
+        if let data = UserDefaults.standard.data(forKey: Self.captureLimitsDefaultsKey),
+           let decoded = try? JSONDecoder().decode(CaptureLimits.self, from: data) {
+            captureLimits = decoded
+        }
+        if UserDefaults.standard.object(forKey: Self.showMenuBarDefaultsKey) != nil {
+            showMenuBarMonitor = UserDefaults.standard.bool(forKey: Self.showMenuBarDefaultsKey)
+        }
+    }
+
+    func saveHTTPSConfig() {
+        if let data = try? JSONEncoder().encode(httpsConfig) {
+            UserDefaults.standard.set(data, forKey: Self.httpsConfigDefaultsKey)
+        }
+    }
+
+    func saveCaptureLimits() {
+        if let data = try? JSONEncoder().encode(captureLimits) {
+            UserDefaults.standard.set(data, forKey: Self.captureLimitsDefaultsKey)
+        }
+    }
+
+    func saveMenuBarPreference() {
+        UserDefaults.standard.set(showMenuBarMonitor, forKey: Self.showMenuBarDefaultsKey)
+    }
+
+    func setBookmark(frame: Int, note: String) {
+        let trimmed = note.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty {
+            removeBookmark(frame: frame)
+            return
+        }
+        bookmarks[frame] = trimmed
+        statusMessage = "Saved note on packet #\(frame)"
+        if let sharkd {
+            Task {
+                try? await sharkd.setComment(frame: frame, comment: trimmed)
+            }
+        }
+    }
+
+    func removeBookmark(frame: Int) {
+        bookmarks.removeValue(forKey: frame)
+        statusMessage = "Removed bookmark on packet #\(frame)"
+        if let sharkd {
+            Task {
+                try? await sharkd.setComment(frame: frame, comment: "")
+            }
+        }
     }
 
     // MARK: - Alert Settings & Actions

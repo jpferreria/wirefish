@@ -213,11 +213,41 @@ public actor SharkdClient {
             }
         }
 
+        let comment: String?
+        if let commentArray = result["comment"] as? [String], let first = commentArray.first, !first.isEmpty {
+            comment = first
+        } else if let commentStr = result["comment"] as? String, !commentStr.isEmpty {
+            comment = commentStr
+        } else {
+            comment = Self.findCommentNode(in: tree)
+        }
+
         return PacketDetail(
             frameNumber: number,
             tree: tree,
             rawBytes: rawBytes,
-            followOptions: followOptions
+            followOptions: followOptions,
+            comment: comment
+        )
+    }
+
+    public func setTLSKeylogFile(_ path: String?) async throws {
+        _ = try await call(
+            method: "setconf",
+            params: [
+                "name": "tls.keylog_file",
+                "value": path ?? ""
+            ]
+        )
+    }
+
+    public func setComment(frame: Int, comment: String) async throws {
+        _ = try await call(
+            method: "setcomment",
+            params: [
+                "frame": frame,
+                "comment": comment
+            ]
         )
     }
 
@@ -398,6 +428,18 @@ public actor SharkdClient {
                 children: children
             )
         }
+    }
+
+    private static func findCommentNode(in nodes: [ProtocolTreeNode]) -> String? {
+        for node in nodes {
+            if node.fieldKey == "frame.comment" && !node.label.isEmpty {
+                return node.label
+            }
+            if let nested = findCommentNode(in: node.children) {
+                return nested
+            }
+        }
+        return nil
     }
 
     private static func extractFieldKey(from filterExpression: String) -> String? {

@@ -4,6 +4,7 @@ import WirefishCore
 struct InspectorDrawerView: View {
     @Bindable var state: AppState
     @State private var showUnderTheHood = false
+    @State private var bookmarkDraft = ""
 
     var body: some View {
         Group {
@@ -19,6 +20,7 @@ struct InspectorDrawerView: View {
                             )
                         }
                         humanFactsGrid(for: packet)
+                        bookmarkCard(for: packet)
                         storyPacketStrip(for: packet)
                         underTheHoodSection(for: packet)
                     }
@@ -216,6 +218,48 @@ struct InspectorDrawerView: View {
             .padding(.horizontal, 10)
             .padding(.vertical, 7)
             .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 8))
+        }
+    }
+
+    @ViewBuilder
+    private func bookmarkCard(for packet: PacketSummary) -> some View {
+        let existing = state.bookmarks[packet.number]
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Label(existing == nil ? "Bookmark & Note" : "Bookmarked Packet", systemImage: existing == nil ? "bookmark" : "bookmark.fill")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(existing == nil ? Color.secondary : Color.orange)
+                    .textCase(.uppercase)
+                Spacer()
+                if existing != nil {
+                    Button("Remove") {
+                        bookmarkDraft = ""
+                        state.removeBookmark(frame: packet.number)
+                    }
+                    .controlSize(.mini)
+                    .buttonStyle(.borderless)
+                }
+            }
+
+            HStack(spacing: 8) {
+                TextField("Add a note (saved into .pcapng on export)…", text: $bookmarkDraft)
+                    .textFieldStyle(.roundedBorder)
+                    .font(.caption)
+                Button("Save") {
+                    state.setBookmark(frame: packet.number, note: bookmarkDraft)
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.small)
+                .disabled(bookmarkDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            }
+        }
+        .padding(10)
+        .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 10))
+        .onAppear {
+            bookmarkDraft = state.bookmarks[packet.number] ?? ""
+        }
+        .onChange(of: packet.number) { _, newNum in
+            bookmarkDraft = state.bookmarks[newNum] ?? ""
         }
     }
 

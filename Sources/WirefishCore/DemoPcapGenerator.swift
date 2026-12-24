@@ -1,10 +1,64 @@
 import Foundation
 
-/// Pure-Swift binary `.pcap` generator producing an interactive, 100% valid
-/// multi-protocol capture so beginners can explore Wirefish immediately with
-/// zero privileges or network side effects.
+/// Selectable built-in learning scenarios so beginners can explore real-world
+/// network problems safely with zero privileges.
+public enum DemoScenario: String, Sendable, Hashable, CaseIterable, Identifiable {
+    case allInOne
+    case flakyWiFi
+    case firewallBlocked
+    case unencryptedLogin
+
+    public var id: String { rawValue }
+
+    public var title: String {
+        switch self {
+        case .allInOne: return "All-in-One Guided Tour"
+        case .flakyWiFi: return "Flaky Wi-Fi & Packet Loss"
+        case .firewallBlocked: return "Blocked Port & Port Scan"
+        case .unencryptedLogin: return "Unencrypted Login Risk"
+        }
+    }
+
+    public var subtitle: String {
+        switch self {
+        case .allInOne: return "ARP, DNS, HTTPS, HTTP, NXDOMAIN, Retry, RST, and Ping"
+        case .flakyWiFi: return "Slow 220ms handshake with TCP retransmissions and duplicate ACKs"
+        case .firewallBlocked: return "NXDOMAIN error, RST rejection, and an 8-port scan sweep"
+        case .unencryptedLogin: return "Plaintext HTTP POST login, Authorization header, and Telnet (23)"
+        }
+    }
+
+    public var symbolName: String {
+        switch self {
+        case .allInOne: return "sparkles"
+        case .flakyWiFi: return "wifi.exclamationmark"
+        case .firewallBlocked: return "shield.slash"
+        case .unencryptedLogin: return "lock.open.trianglebadge.exclamationmark"
+        }
+    }
+}
+
+/// Pure-Swift binary `.pcap` generator producing valid multi-protocol captures
+/// so beginners can explore Wirefish immediately with zero privileges or network side effects.
 public enum DemoPcapGenerator {
     public static func generateDemoCapture(at fileURL: URL) throws {
+        try generateScenario(.allInOne, at: fileURL)
+    }
+
+    public static func generateScenario(_ scenario: DemoScenario, at fileURL: URL) throws {
+        switch scenario {
+        case .allInOne:
+            try writeAllInOneCapture(at: fileURL)
+        case .flakyWiFi:
+            try writeFlakyWiFiCapture(at: fileURL)
+        case .firewallBlocked:
+            try writeFirewallBlockedCapture(at: fileURL)
+        case .unencryptedLogin:
+            try writeUnencryptedLoginCapture(at: fileURL)
+        }
+    }
+
+    private static func writeAllInOneCapture(at fileURL: URL) throws {
         var builder = PcapWriter()
 
         let macClient: [UInt8] = [0x2C, 0xCA, 0x16, 0x43, 0x88, 0xE0]
@@ -172,6 +226,173 @@ public enum DemoPcapGenerator {
         builder.append(timestampOffsetUs: 714_000, frame: icmpEchoFrame(
             srcMac: macRouter, dstMac: macClient, srcIP: ipCloudflare, dstIP: ipClient,
             isReply: true, identifier: 0x1234, sequence: 1
+        ))
+
+        let parentDir = fileURL.deletingLastPathComponent()
+        try FileManager.default.createDirectory(at: parentDir, withIntermediateDirectories: true)
+        try builder.data.write(to: fileURL)
+    }
+
+    private static func writeFlakyWiFiCapture(at fileURL: URL) throws {
+        var builder = PcapWriter()
+        let macClient: [UInt8] = [0x2C, 0xCA, 0x16, 0x43, 0x88, 0xE0]
+        let macRouter: [UInt8] = [0xA4, 0x2B, 0xB0, 0x11, 0x22, 0x33]
+        let ipClient: [UInt8] = [192, 168, 1, 24]
+        let ipRouter: [UInt8] = [192, 168, 1, 1]
+        let ipStream: [UInt8] = [203, 0, 113, 88]
+        let cPort: UInt16 = 55100
+
+        // DNS lookup for stream.example.net (45ms)
+        builder.append(timestampOffsetUs: 0, frame: udpFrame(
+            srcMac: macClient, dstMac: macRouter, srcIP: ipClient, dstIP: ipRouter,
+            srcPort: 55099, dstPort: 53, payload: dnsQuery(txId: 0x3101, domain: "stream.example.net")
+        ))
+        builder.append(timestampOffsetUs: 45_000, frame: udpFrame(
+            srcMac: macRouter, dstMac: macClient, srcIP: ipRouter, dstIP: ipClient,
+            srcPort: 53, dstPort: 55099, payload: dnsResponseA(txId: 0x3101, domain: "stream.example.net", answerIP: ipStream)
+        ))
+
+        // Slow 220ms TCP handshake
+        builder.append(timestampOffsetUs: 50_000, frame: tcpFrame(
+            srcMac: macClient, dstMac: macRouter, srcIP: ipClient, dstIP: ipStream,
+            srcPort: cPort, dstPort: 443, seq: 10_000, ack: 0, flags: 0x02
+        ))
+        builder.append(timestampOffsetUs: 270_000, frame: tcpFrame(
+            srcMac: macRouter, dstMac: macClient, srcIP: ipStream, dstIP: ipClient,
+            srcPort: 443, dstPort: cPort, seq: 20_000, ack: 10_001, flags: 0x12
+        ))
+        builder.append(timestampOffsetUs: 272_000, frame: tcpFrame(
+            srcMac: macClient, dstMac: macRouter, srcIP: ipClient, dstIP: ipStream,
+            srcPort: cPort, dstPort: 443, seq: 10_001, ack: 20_001, flags: 0x10
+        ))
+
+        // TLS ClientHello
+        let hello = tlsClientHello(serverName: "stream.example.net")
+        builder.append(timestampOffsetUs: 275_000, frame: tcpFrame(
+            srcMac: macClient, dstMac: macRouter, srcIP: ipClient, dstIP: ipStream,
+            srcPort: cPort, dstPort: 443, seq: 10_001, ack: 20_001, flags: 0x18, payload: hello
+        ))
+        // Repeated retransmissions of the same segment
+        let cNextSeq = 10_001 + UInt32(hello.count)
+        let chunk = Array(repeating: UInt8(0x42), count: 24)
+        builder.append(timestampOffsetUs: 320_000, frame: tcpFrame(
+            srcMac: macClient, dstMac: macRouter, srcIP: ipClient, dstIP: ipStream,
+            srcPort: cPort, dstPort: 443, seq: cNextSeq, ack: 20_001, flags: 0x18, payload: chunk
+        ))
+        builder.append(timestampOffsetUs: 540_000, frame: tcpFrame(
+            srcMac: macClient, dstMac: macRouter, srcIP: ipClient, dstIP: ipStream,
+            srcPort: cPort, dstPort: 443, seq: cNextSeq, ack: 20_001, flags: 0x18, payload: chunk
+        ))
+        builder.append(timestampOffsetUs: 760_000, frame: tcpFrame(
+            srcMac: macClient, dstMac: macRouter, srcIP: ipClient, dstIP: ipStream,
+            srcPort: cPort, dstPort: 443, seq: cNextSeq, ack: 20_001, flags: 0x18, payload: chunk
+        ))
+        // Duplicate ACKs from server signaling a gap
+        let dupAck = tcpFrame(
+            srcMac: macRouter, dstMac: macClient, srcIP: ipStream, dstIP: ipClient,
+            srcPort: 443, dstPort: cPort, seq: 20_001, ack: cNextSeq, flags: 0x10
+        )
+        builder.append(timestampOffsetUs: 800_000, frame: dupAck)
+        builder.append(timestampOffsetUs: 810_000, frame: dupAck)
+        builder.append(timestampOffsetUs: 820_000, frame: dupAck)
+        // Finally recovers with TLS app data
+        builder.append(timestampOffsetUs: 860_000, frame: tcpFrame(
+            srcMac: macRouter, dstMac: macClient, srcIP: ipStream, dstIP: ipClient,
+            srcPort: 443, dstPort: cPort, seq: 20_001, ack: cNextSeq + UInt32(chunk.count), flags: 0x18,
+            payload: tlsApplicationData(length: 40)
+        ))
+
+        let parentDir = fileURL.deletingLastPathComponent()
+        try FileManager.default.createDirectory(at: parentDir, withIntermediateDirectories: true)
+        try builder.data.write(to: fileURL)
+    }
+
+    private static func writeFirewallBlockedCapture(at fileURL: URL) throws {
+        var builder = PcapWriter()
+        let macClient: [UInt8] = [0x2C, 0xCA, 0x16, 0x43, 0x88, 0xE0]
+        let macScanner: [UInt8] = [0xDE, 0xAD, 0xBE, 0xEF, 0x01, 0x02]
+        let macRouter: [UInt8] = [0xA4, 0x2B, 0xB0, 0x11, 0x22, 0x33]
+        let ipClient: [UInt8] = [192, 168, 1, 24]
+        let ipScanner: [UInt8] = [192, 168, 1, 99]
+        let ipRouter: [UInt8] = [192, 168, 1, 1]
+        let ipBlocked: [UInt8] = [198, 51, 100, 77]
+
+        // 1-2. NXDOMAIN lookup
+        builder.append(timestampOffsetUs: 0, frame: udpFrame(
+            srcMac: macClient, dstMac: macRouter, srcIP: ipClient, dstIP: ipRouter,
+            srcPort: 56001, dstPort: 53, payload: dnsQuery(txId: 0x8821, domain: "blocked-service.invalid")
+        ))
+        builder.append(timestampOffsetUs: 18_000, frame: udpFrame(
+            srcMac: macRouter, dstMac: macClient, srcIP: ipRouter, dstIP: ipClient,
+            srcPort: 53, dstPort: 56001, payload: dnsResponseNXDomain(txId: 0x8821, domain: "blocked-service.invalid")
+        ))
+
+        // 3-4. Firewall immediate TCP RST rejection
+        builder.append(timestampOffsetUs: 60_000, frame: tcpFrame(
+            srcMac: macClient, dstMac: macRouter, srcIP: ipClient, dstIP: ipBlocked,
+            srcPort: 56010, dstPort: 8443, seq: 1_000, ack: 0, flags: 0x02
+        ))
+        builder.append(timestampOffsetUs: 75_000, frame: tcpFrame(
+            srcMac: macRouter, dstMac: macClient, srcIP: ipBlocked, dstIP: ipClient,
+            srcPort: 8443, dstPort: 56010, seq: 0, ack: 1_001, flags: 0x14
+        ))
+
+        // 5-13. Simulated 9-port LAN scan from 192.168.1.99
+        let targetPorts: [UInt16] = [22, 80, 139, 443, 445, 3306, 5432, 6379, 8080]
+        for (i, port) in targetPorts.enumerated() {
+            let offset = UInt32(150_000 + i * 25_000)
+            builder.append(timestampOffsetUs: offset, frame: tcpFrame(
+                srcMac: macScanner, dstMac: macClient, srcIP: ipScanner, dstIP: ipClient,
+                srcPort: 45_000 + UInt16(i), dstPort: port, seq: 90_000 + UInt32(i), ack: 0, flags: 0x02
+            ))
+            builder.append(timestampOffsetUs: offset + 2_000, frame: tcpFrame(
+                srcMac: macClient, dstMac: macScanner, srcIP: ipClient, dstIP: ipScanner,
+                srcPort: port, dstPort: 45_000 + UInt16(i), seq: 0, ack: 90_001 + UInt32(i), flags: 0x14
+            ))
+        }
+
+        let parentDir = fileURL.deletingLastPathComponent()
+        try FileManager.default.createDirectory(at: parentDir, withIntermediateDirectories: true)
+        try builder.data.write(to: fileURL)
+    }
+
+    private static func writeUnencryptedLoginCapture(at fileURL: URL) throws {
+        var builder = PcapWriter()
+        let macClient: [UInt8] = [0x2C, 0xCA, 0x16, 0x43, 0x88, 0xE0]
+        let macRouter: [UInt8] = [0xA4, 0x2B, 0xB0, 0x11, 0x22, 0x33]
+        let ipClient: [UInt8] = [192, 168, 1, 24]
+        let ipPortal: [UInt8] = [203, 0, 113, 25]
+        let cPort: UInt16 = 57200
+
+        let postBody = "username=demo&password=not-a-real-password"
+        let httpPost = Array("POST /login HTTP/1.1\r\nHost: legacy-admin.example.com\r\nAuthorization: Basic ZGVtbzpwYXNz\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: \(postBody.utf8.count)\r\n\r\n\(postBody)".utf8)
+        let httpOK = Array("HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 9\r\n\r\nLogged in".utf8)
+
+        builder.append(timestampOffsetUs: 0, frame: tcpFrame(
+            srcMac: macClient, dstMac: macRouter, srcIP: ipClient, dstIP: ipPortal,
+            srcPort: cPort, dstPort: 80, seq: 70_000, ack: 0, flags: 0x02
+        ))
+        builder.append(timestampOffsetUs: 15_000, frame: tcpFrame(
+            srcMac: macRouter, dstMac: macClient, srcIP: ipPortal, dstIP: ipClient,
+            srcPort: 80, dstPort: cPort, seq: 80_000, ack: 70_001, flags: 0x12
+        ))
+        builder.append(timestampOffsetUs: 18_000, frame: tcpFrame(
+            srcMac: macClient, dstMac: macRouter, srcIP: ipClient, dstIP: ipPortal,
+            srcPort: cPort, dstPort: 80, seq: 70_001, ack: 80_001, flags: 0x18, payload: httpPost
+        ))
+        builder.append(timestampOffsetUs: 38_000, frame: tcpFrame(
+            srcMac: macRouter, dstMac: macClient, srcIP: ipPortal, dstIP: ipClient,
+            srcPort: 80, dstPort: cPort, seq: 80_001, ack: 70_001 + UInt32(httpPost.count), flags: 0x18, payload: httpOK
+        ))
+
+        // Risky legacy Telnet (port 23) attempt
+        builder.append(timestampOffsetUs: 100_000, frame: tcpFrame(
+            srcMac: macClient, dstMac: macRouter, srcIP: ipClient, dstIP: ipPortal,
+            srcPort: 57201, dstPort: 23, seq: 90_000, ack: 0, flags: 0x02
+        ))
+        builder.append(timestampOffsetUs: 118_000, frame: tcpFrame(
+            srcMac: macRouter, dstMac: macClient, srcIP: ipPortal, dstIP: ipClient,
+            srcPort: 23, dstPort: 57201, seq: 0, ack: 90_001, flags: 0x14
         ))
 
         let parentDir = fileURL.deletingLastPathComponent()

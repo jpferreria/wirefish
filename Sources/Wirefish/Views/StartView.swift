@@ -91,14 +91,20 @@ struct StartView: View {
                     .controlSize(.large)
                     .disabled(!state.binaries.isLiveCaptureReady || state.selectedInterface == nil)
 
-                    Button {
-                        Task { await state.loadInteractiveDemo() }
+                    Menu {
+                        ForEach(DemoScenario.allCases) { scenario in
+                            Button {
+                                Task { await state.loadInteractiveDemo(scenario: scenario) }
+                            } label: {
+                                Label(scenario.title, systemImage: scenario.symbolName)
+                            }
+                        }
                     } label: {
-                        Label("Try Interactive Demo", systemImage: "sparkles")
+                        Label("Learning Scenarios", systemImage: "sparkles")
                             .frame(maxWidth: .infinity)
                             .padding(.vertical, 8)
                     }
-                    .buttonStyle(.bordered)
+                    .menuStyle(.borderedButton)
                     .controlSize(.large)
 
                     Button {
@@ -185,6 +191,25 @@ struct StartView: View {
                 }
                 .padding(16)
                 .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 14))
+
+                // Developer & Reliability quick tools
+                HStack(spacing: 12) {
+                    Button {
+                        state.showHTTPSInspectionSheet = true
+                    } label: {
+                        Label("Guided HTTPS Inspection (SSLKEYLOGFILE)…", systemImage: "lock.open.desktopcomputer")
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+
+                    Button {
+                        state.showCaptureOptionsSheet = true
+                    } label: {
+                        Label("Ring Buffer & Auto-Stop…", systemImage: "slider.horizontal.3")
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                }
             }
             .padding(28)
             .frame(maxWidth: 860)

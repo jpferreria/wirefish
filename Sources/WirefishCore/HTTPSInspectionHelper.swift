@@ -1,0 +1,125 @@
+import Foundation
+
+public struct HTTPSInspectionConfig: Sendable, Hashable, Codable {
+    public var isEnabled: Bool
+    public var keylogFilePath: String
+
+    public static var defaultKeylogPath: String {
+        FileManager.default.temporaryDirectory
+            .appendingPathComponent("WirefishKeylog", isDirectory: true)
+            .appendingPathComponent("sslkeylog.log").path
+    }
+
+    public init(isEnabled: Bool = false, keylogFilePath: String = HTTPSInspectionConfig.defaultKeylogPath) {
+        self.isEnabled = isEnabled
+        self.keylogFilePath = keylogFilePath
+    }
+}
+
+public struct InstalledBrowser: Sendable, Hashable, Identifiable {
+    public var id: String { bundlePath }
+    public let name: String
+    public let bundlePath: String
+    public let executablePath: String
+    public let isChromiumBased: Bool
+
+    public init(name: String, bundlePath: String, executablePath: String, isChromiumBased: Bool) {
+        self.name = name
+        self.bundlePath = bundlePath
+        self.executablePath = executablePath
+        self.isChromiumBased = isChromiumBased
+    }
+}
+
+/// Safe developer helper for inspecting your *own* local HTTPS traffic via `SSLKEYLOGFILE`
+/// without setting up a MITM proxy or installing custom root certificates.
+public enum HTTPSInspectionHelper {
+    private static let knownBrowsers: [(name: String, bundle: String, execRel: String, chromium: Bool)] = [
+        ("Google Chrome", "/Applications/Google Chrome.app", "Contents/MacOS/Google Chrome", true),
+        ("Brave Browser", "/Applications/Brave Browser.app", "Contents/MacOS/Brave Browser", true),
+        ("Arc", "/Applications/Arc.app", "Contents/MacOS/Arc", true),
+        ("Firefox", "/Applications/Firefox.app", "Contents/MacOS/firefox", false)
+    ]
+
+    @discardableResult
+    public static func ensureKeylogFileExists(at path: String) throws -> URL {
+        let url = URL(fileURLWithPath: path)
+        let dir = url.deletingLastPathComponent()
+        let fm = FileManager.default
+        try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        if !fm.fileExists(atPath: url.path) {
+            fm.createFile(
+                atPath: url.path,
+                contents: Data("# Wirefish SSLKEYLOGFILE — delete or clear when finished\n".utf8),
+                attributes: [.posixPermissions: 0o600]
+            )
+        } else {
+            try? fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+        }
+        return url
+    }
+
+    public static func clearKeylogFile(at path: String) throws {
+        let url = URL(fileURLWithPath: path)
+        let fm = FileManager.default
+        if fm.fileExists(atPath: url.path) {
+            try Data("# Wirefish SSLKEYLOGFILE — cleared\n".utf8).write(to: url)
+            try? fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+        }
+    }
+
+    public static func keyEntryCount(at path: String) -> Int {
+        guard let content = try? String(contentsOfFile: path, encoding: .utf8) else {
+            return 0
+        }
+        return content.split(whereSeparator: \.isNewline).count { line in
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            return !trimmed.isEmpty && !trimmed.hasPrefix("#")
+        }
+    }
+
+    public static func detectInstalledBrowsers() -> [InstalledBrowser] {
+        let fm = FileManager.default
+        return knownBrowsers.compactMap { entry in
+            let execURL = URL(fileURLWithPath: entry.bundle).appendingPathComponent(entry.execRel)
+            guard fm.isExecutableFile(atPath: execURL.path) else { return nil }
+            return InstalledBrowser(
+                name: entry.name,
+                bundlePath: entry.bundle,
+                executablePath: execURL.path,
+                isChromiumBased: entry.chromium
+            )
+        }
+    }
+
+    public static func curlSnippet(keylogPath: String, url: String = "https://httpbin.org/get") -> String {
+        "SSLKEYLOGFILE=\"\(keylogPath)\" curl -i \"\(url)\""
+    }
+
+    public static func launchBrowser(_ browser: InstalledBrowser, keylogPath: String) throws {
+        try ensureKeylogFileExists(at: keylogPath)
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: browser.executablePath)
+
+        var env = ProcessInfo.processInfo.environment
+        env["SSLKEYLOGFILE"] = keylogPath
+        process.environment = env
+
+        if browser.isChromiumBased {
+            let profileDir = FileManager.default.temporaryDirectory
+                .appendingPathComponent("WirefishBrowser-\(UUID().uuidString)", isDirectory: true)
+            try FileManager.default.createDirectory(at: profileDir, withIntermediateDirectories: true)
+            process.arguments = [
+                "--user-data-dir=\(profileDir.path)",
+                "--no-first-run",
+                "--no-default-browser-check"
+            ]
+        } else {
+            process.arguments = ["-no-remote", "-new-instance"]
+        }
+
+        process.standardOutput = Pipe()
+        process.standardError = Pipe()
+        try process.run()
+    }
+}

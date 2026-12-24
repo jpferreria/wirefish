@@ -12,6 +12,7 @@ public enum WiresharkToolchain {
         let dumpcap = findBinary(named: "dumpcap")
         let tshark = findBinary(named: "tshark")
         let sharkd = findBinary(named: "sharkd")
+        let editcap = findBinary(named: "editcap")
 
         let version = (tshark ?? sharkd ?? dumpcap).flatMap { readVersion(binaryURL: $0) }
         let hasPermission = FileManager.default.isReadableFile(atPath: "/dev/bpf0")
@@ -21,6 +22,7 @@ public enum WiresharkToolchain {
             dumpcapURL: dumpcap,
             tsharkURL: tshark,
             sharkdURL: sharkd,
+            editcapURL: editcap,
             version: version,
             hasCapturePermission: hasPermission,
             hasChmodBPFInstalled: hasChmodBPF
