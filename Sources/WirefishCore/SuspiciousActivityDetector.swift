@@ -133,7 +133,7 @@ public struct SuspiciousActivityDetector: Sendable {
                             summary: "Plain HTTP connection to external host \(hostLabel).",
                             details: "Packet #\(packet.number) sent unencrypted HTTP to \(hostLabel) without TLS/HTTPS.",
                             packet: packet,
-                            displayFilter: "http && ip.addr == \(packet.destination)",
+                            displayFilter: WiresharkFilterHelper.hostFilter(packet.destination, direction: .addr).map { "http && \($0)" } ?? "http",
                             eventTime: packet.timeRelative,
                             settings: settings
                         ) {
@@ -190,7 +190,7 @@ public struct SuspiciousActivityDetector: Sendable {
                         summary: "\(packet.resolvedSource) probed \(modeLabel) in \(Int(portScanWindowSeconds))s.",
                         details: "Wirefish saw \(probes.count) connection attempts (TCP SYN) from \(packet.resolvedSource) across \(distinctPorts.count) distinct port(s) and \(distinctDests.count) host(s) within \(Int(portScanWindowSeconds)) seconds.",
                         packet: packet,
-                        displayFilter: "ip.src == \(packet.source) && tcp.flags.syn == 1 && tcp.flags.ack == 0",
+                        displayFilter: WiresharkFilterHelper.hostFilter(packet.source, direction: .src).map { "\($0) && tcp.flags.syn == 1 && tcp.flags.ack == 0" } ?? "tcp.flags.syn == 1 && tcp.flags.ack == 0",
                         eventTime: packet.timeRelative,
                         settings: settings
                     ) {
@@ -219,7 +219,7 @@ public struct SuspiciousActivityDetector: Sendable {
                         summary: "\(packet.processName ?? "An app") connected directly to \(packet.destination):\(dport) with no domain lookup.",
                         details: "Packet #\(packet.number) opened a connection straight to public IP \(packet.destination) (port \(dport)) without any observed DNS query or TLS domain name (SNI).",
                         packet: packet,
-                        displayFilter: "ip.addr == \(packet.destination) || ipv6.addr == \(packet.destination)",
+                        displayFilter: WiresharkFilterHelper.hostFilter(packet.destination, direction: .addr) ?? "frame.number == \(packet.number)",
                         eventTime: packet.timeRelative,
                         settings: settings
                     ) {
@@ -302,7 +302,7 @@ public struct SuspiciousActivityDetector: Sendable {
                             summary: "\(actor) uploaded \(mb) to \(packet.resolvedDestination) in \(Int(uploadWindowSeconds))s.",
                             details: "Non-browser app `\(actor)` sent \(mb) outbound to \(packet.resolvedDestination) within \(Int(uploadWindowSeconds)) seconds.",
                             packet: packet,
-                            displayFilter: packet.streamId.map { streamFilter(from: $0) } ?? "ip.dst == \(packet.destination)",
+                            displayFilter: packet.streamId.map { streamFilter(from: $0) } ?? WiresharkFilterHelper.hostFilter(packet.destination, direction: .dst) ?? "frame.number == \(packet.number)",
                             eventTime: packet.timeRelative,
                             settings: settings
                         ) {

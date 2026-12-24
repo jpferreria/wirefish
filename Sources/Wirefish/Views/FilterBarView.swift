@@ -157,6 +157,7 @@ struct FilterBarView: View {
                                 .font(.caption2)
                                 .foregroundStyle(.red)
                                 .lineLimit(1)
+                                .help(err)
                         } else if !state.proDisplayFilter.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                             Label("Valid (`sharkd`)", systemImage: "checkmark.circle.fill")
                                 .font(.caption2)

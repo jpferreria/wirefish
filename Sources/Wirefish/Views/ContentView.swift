@@ -27,6 +27,9 @@ struct ContentView: View {
         .sheet(isPresented: $state.showCaptureOptionsSheet) {
             CaptureOptionsSheet(state: state)
         }
+        .sheet(isPresented: $state.showDiagramSheet) {
+            ActivityDiagramSheet(state: state)
+        }
         .sheet(item: $state.aiDiagnosisRequest) { target in
             AIDiagnosisSheet(state: state, target: target)
         }
@@ -245,6 +248,12 @@ struct ContentView: View {
                         state.presentSaveCapturePanel(filteredOnly: true)
                     } label: {
                         Label("Export Filtered Capture (.pcapng)…", systemImage: "line.3.horizontal.decrease.circle")
+                    }
+                    Divider()
+                    Button {
+                        state.openDiagramSheet()
+                    } label: {
+                        Label("Create Activity Diagram (PNG / PDF / Mermaid)…", systemImage: "point.3.connected.trianglepath.dotted")
                     }
                     if let story = state.selectedStory {
                         Divider()

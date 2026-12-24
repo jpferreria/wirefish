@@ -78,6 +78,8 @@ final class AppState {
     var showAlertSettingsSheet = false
     var showHTTPSInspectionSheet = false
     var showCaptureOptionsSheet = false
+    var showDiagramSheet = false
+    var diagramInitialScope: DiagramScope = .selectedStory
     var followStreamResult: FollowStreamResult?
     var followStreamError: String?
 
@@ -729,13 +731,37 @@ final class AppState {
         }
     }
 
+    func openDiagramSheet(scope: DiagramScope? = nil) {
+        if let scope {
+            diagramInitialScope = (scope == .selectedStory && selectedStory == nil) ? .filteredSession : scope
+        } else {
+            diagramInitialScope = selectedStory != nil ? .selectedStory : .filteredSession
+        }
+        showDiagramSheet = true
+    }
+
+    func buildDiagram(options: DiagramOptions) -> DiagramDocument {
+        ActivityDiagramBuilder.build(
+            selectedStory: selectedStory,
+            stories: filteredStories,
+            packets: filteredPackets,
+            allPackets: packets,
+            bookmarks: bookmarks,
+            localContext: localNetworkContext,
+            sessionTitle: sessionTitle,
+            options: options
+        )
+    }
+
     func copyIncidentReport(for story: ActivityStory, anonymizeIPs: Bool) {
         let explanation = explain(story: story)
         let markdown = ReportExporter.generateIncidentReport(
             story: story,
             packets: packets,
             explanation: explanation,
-            anonymizeIPs: anonymizeIPs
+            anonymizeIPs: anonymizeIPs,
+            includeDiagram: true,
+            bookmarks: bookmarks
         )
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(markdown, forType: .string)

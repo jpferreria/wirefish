@@ -378,7 +378,8 @@ public struct FlowGrouper: Sendable {
                     displayFilter = "frame.number in {\(packetNumbers.map(String.init).joined(separator: " "))}"
                 }
             } else {
-                displayFilter = "ip.addr == \(first.destination) || ipv6.addr == \(first.destination)"
+                displayFilter = WiresharkFilterHelper.hostFilter(first.destination, direction: .addr)
+                    ?? "frame.number in {\(packetNumbers.map(String.init).joined(separator: " "))}"
             }
         }
 

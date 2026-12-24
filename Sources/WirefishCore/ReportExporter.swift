@@ -100,7 +100,9 @@ public enum ReportExporter {
         story: ActivityStory,
         packets: [PacketSummary],
         explanation: ExplanationResult,
-        anonymizeIPs: Bool
+        anonymizeIPs: Bool,
+        includeDiagram: Bool = true,
+        bookmarks: [Int: String] = [:]
     ) -> String {
         let storyPackets = packets
             .filter { story.packetNumbers.contains($0.number) }
@@ -151,11 +153,31 @@ public enum ReportExporter {
             }
         }
 
+        if includeDiagram {
+            let diagramDoc = ActivityDiagramBuilder.buildForStory(
+                story: story,
+                allPackets: packets,
+                bookmarks: bookmarks,
+                options: DiagramOptions(
+                    kind: .sequence,
+                    scope: .selectedStory,
+                    labelStyle: .plainEnglish,
+                    anonymizeIPs: anonymizeIPs,
+                    collapseRepeatedData: true,
+                    includeBookmarks: !bookmarks.isEmpty,
+                    maxSteps: 30
+                )
+            )
+            lines.append("")
+            lines.append("## Activity Diagram")
+            lines.append(MermaidDiagramRenderer.renderMarkdownBlock(diagramDoc))
+        }
+
         let report = lines.joined(separator: "\n")
         return anonymizeIPs ? anonymizeAddresses(in: report) : report
     }
 
-    static func anonymizeAddresses(in text: String) -> String {
+    public static func anonymizeAddresses(in text: String) -> String {
         var output = text
         var ipv4Map: [String: String] = [:]
         var ipv6Map: [String: String] = [:]

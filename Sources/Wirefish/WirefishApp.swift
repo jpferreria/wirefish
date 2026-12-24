@@ -66,6 +66,12 @@ struct WirefishApp: App {
                 .keyboardShortcut("s", modifiers: [.command, .shift])
                 .disabled(!appState.hasSession || appState.activeFileURL == nil)
 
+                Button("Export Activity Diagram…") {
+                    appState.openDiagramSheet()
+                }
+                .keyboardShortcut("e", modifiers: [.command, .shift])
+                .disabled(!appState.hasSession || appState.packets.isEmpty)
+
                 Divider()
 
                 Button("Close Capture") {

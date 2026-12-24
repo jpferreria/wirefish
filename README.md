@@ -10,7 +10,7 @@
 
 ## Download
 
-- **[Download Wirefish v0.4.0 (.dmg)](https://github.com/jpferreria/wirefish/releases/download/v0.4.0/Wirefish-0.4.0.dmg)**
+- **[Download Wirefish v0.5.0 (.dmg)](https://github.com/jpferreria/wirefish/releases/download/v0.5.0/Wirefish-0.5.0.dmg)**
 - [View all GitHub Releases](https://github.com/jpferreria/wirefish/releases)
 
 Open the `.dmg` and drag **Wirefish** into **Applications**. Requires macOS 14+ and local Wireshark CLI tools (`brew install wireshark`).
@@ -32,6 +32,7 @@ Open the `.dmg` and drag **Wirefish** into **Applications**. Requires macOS 14+ 
 - **Packet Bookmarks & `.pcapng` Notes**: Pin and annotate packets using `sharkd` comments, persisted natively into exported `.pcapng` files via `editcap`.
 - **Selectable Learning Scenarios**: Four built-in `.pcap` scenarios (*All-in-One Guided Tour*, *Flaky Wi-Fi & Packet Loss*, *Blocked Port & Port Scan*, *Unencrypted Login Risk*).
 - **macOS Menu Bar Mini-Monitor**: Live capture status, unread alert badge, quick Start/Stop, recent alerts, and scenario shortcuts right from the menu bar.
+- **Activity Diagrams & Export**: Turn any selected activity or filtered view into a **Sequence Diagram**, **Network Topology**, or **App-to-Host Flow**, and export locally as **2× PNG**, **vector PDF**, or **Mermaid** (`.mmd` / Markdown block) with optional IP anonymization, packet bookmark notes, and embedded Mermaid diagrams in incident reports.
 - **Export & Shareable Incident Reports**: Save full or filtered `.pcapng` captures (`⌘S` / `⇧⌘S`) and copy plain-English or IP-anonymized Markdown incident reports.
 - **Suspicious Activity Alerts & macOS Notifications**: Offline live-capture detector for plaintext credentials, ARP spoofing, port scans, risky legacy ports, direct-to-IP connections, suspicious DNS patterns, and large background uploads — with Alert Bell history, toast banners, **Trust / Ignore** allowlists, sensitivity presets (`Quiet` / `Balanced` / `Strict`), and default macOS notification sound (toggleable to silent visual banners).
 - **Interactive Demo Capture**: Built-in `.pcap` generator lets you explore ARP, DNS, HTTPS/TLS 1.3, unencrypted HTTP, `NXDOMAIN`, TCP Retransmissions, TCP `RST`, and Ping with zero root privileges.
@@ -62,7 +63,7 @@ chmod +x scripts/build-app.sh
 ./scripts/build-app.sh
 open dist/Wirefish.app
 
-# Package a distributable .dmg in dist/Wirefish-0.4.0.dmg
+# Package a distributable .dmg in dist/Wirefish-0.5.0.dmg
 chmod +x scripts/build-dmg.sh
 ./scripts/build-dmg.sh
 ```

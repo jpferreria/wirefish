@@ -125,7 +125,21 @@ struct InspectorDrawerView: View {
                 }
 
                 if let story = state.selectedStory {
+                    Button {
+                        state.openDiagramSheet(scope: .selectedStory)
+                    } label: {
+                        Label("Diagram", systemImage: "point.3.connected.trianglepath.dotted")
+                            .font(.caption.weight(.semibold))
+                    }
+                    .controlSize(.small)
+
                     Menu {
+                        Button {
+                            state.openDiagramSheet(scope: .selectedStory)
+                        } label: {
+                            Label("Create Activity Diagram…", systemImage: "point.3.connected.trianglepath.dotted")
+                        }
+                        Divider()
                         Button {
                             state.copyIncidentReport(for: story, anonymizeIPs: false)
                         } label: {

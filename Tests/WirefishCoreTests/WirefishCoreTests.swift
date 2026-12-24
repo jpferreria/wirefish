@@ -912,4 +912,287 @@ struct WirefishCoreTests {
             }
         }
     }
+
+    @Test("ActivityDiagramBuilder builds sequence diagrams with collapsing, bookmarks, and Mermaid output")
+    func testActivityDiagramSequenceCollapsingBookmarksAndMermaid() async throws {
+        let packets: [PacketSummary] = [
+            PacketSummary(
+                number: 1, timeRelative: 0.00, source: "192.168.1.24", destination: "140.82.114.6",
+                resolvedSource: "Your Mac", resolvedDestination: "api.github.com",
+                protocolName: "TLSv1.3", length: 200, info: "Client Hello",
+                sourcePort: 54000, destinationPort: 443, tlsSNI: "api.github.com",
+                severity: .normal, category: .web, humanSummary: "TLS handshake"
+            ),
+            PacketSummary(
+                number: 2, timeRelative: 0.05, source: "192.168.1.24", destination: "140.82.114.6",
+                resolvedSource: "Your Mac", resolvedDestination: "api.github.com",
+                protocolName: "TLSv1.3", length: 1200, info: "Application Data",
+                sourcePort: 54000, destinationPort: 443,
+                severity: .normal, category: .web, humanSummary: "Encrypted data"
+            ),
+            PacketSummary(
+                number: 3, timeRelative: 0.06, source: "192.168.1.24", destination: "140.82.114.6",
+                resolvedSource: "Your Mac", resolvedDestination: "api.github.com",
+                protocolName: "TLSv1.3", length: 1400, info: "Application Data",
+                sourcePort: 54000, destinationPort: 443,
+                severity: .normal, category: .web, humanSummary: "Encrypted data"
+            ),
+            PacketSummary(
+                number: 4, timeRelative: 0.07, source: "192.168.1.24", destination: "140.82.114.6",
+                resolvedSource: "Your Mac", resolvedDestination: "api.github.com",
+                protocolName: "TLSv1.3", length: 1400, info: "Application Data",
+                sourcePort: 54000, destinationPort: 443,
+                severity: .normal, category: .web, humanSummary: "Encrypted data"
+            ),
+            PacketSummary(
+                number: 5, timeRelative: 0.15, source: "192.168.1.24", destination: "140.82.114.6",
+                resolvedSource: "Your Mac", resolvedDestination: "api.github.com",
+                protocolName: "TCP", length: 1400, info: "Retransmission",
+                sourcePort: 54000, destinationPort: 443, isRetransmission: true,
+                severity: .warning, category: .error, humanSummary: "Retransmission"
+            ),
+            PacketSummary(
+                number: 6, timeRelative: 0.20, source: "140.82.114.6", destination: "192.168.1.24",
+                resolvedSource: "api.github.com", resolvedDestination: "Your Mac",
+                protocolName: "TCP", length: 54, info: "RST",
+                sourcePort: 443, destinationPort: 54000, tcpFlags: "······A··R··",
+                severity: .error, category: .error, humanSummary: "Reset"
+            )
+        ]
+
+        let story = ActivityStory(
+            id: "tcp:0", title: "Your Mac → api.github.com", subtitle: "HTTPS · 6 packets",
+            protocolBadge: "HTTPS", packetNumbers: [1, 2, 3, 4, 5, 6], totalBytes: 5654,
+            startTime: 0.0, endTime: 0.2, health: .error, healthSummary: "Connection Reset",
+            plainEnglishNarrative: "Talked to GitHub then reset.", isEncrypted: true,
+            isPlaintextRisk: false, explainTopicKey: "HTTPS", displayFilter: "tcp.stream eq 0",
+            retransmissionCount: 1, resetCount: 1
+        )
+
+        let doc = ActivityDiagramBuilder.buildForStory(
+            story: story,
+            allPackets: packets,
+            bookmarks: [5: "Check Wi-Fi drop here"],
+            localContext: LocalNetworkContext(localAddresses: ["192.168.1.24"], gatewayAddresses: []),
+            options: DiagramOptions(kind: .sequence, collapseRepeatedData: true, includeBookmarks: true)
+        )
+
+        #expect(doc.participants.count == 2)
+        // Expected 4 steps: TLS Hello, 3x collapsed Encrypted Data, Retransmission, RST
+        #expect(doc.steps.count == 4)
+        let hasCollapsed = doc.steps.contains { $0.collapsedCount == 3 && $0.label.contains("3×") }
+        let hasRetrans = doc.steps.contains { $0.severity == .warning && $0.bookmarkNote == "Check Wi-Fi drop here" }
+        let hasReset = doc.steps.contains { $0.severity == .error }
+        #expect(hasCollapsed)
+        #expect(hasRetrans)
+        #expect(hasReset)
+
+        let mermaid = MermaidDiagramRenderer.render(doc)
+        let startsWithSeq = mermaid.hasPrefix("sequenceDiagram")
+        let hasBookmarkNote = mermaid.contains("Note over") && mermaid.contains("Check Wi-Fi drop here")
+        #expect(startsWithSeq)
+        #expect(hasBookmarkNote)
+    }
+
+    @Test("ActivityDiagramBuilder aggregates topology and app-to-host flow with peer capping")
+    func testActivityDiagramTopologyAndAppFlow() {
+        let localContext = LocalNetworkContext(localAddresses: ["192.168.1.24"], gatewayAddresses: ["192.168.1.1"])
+        var packets: [PacketSummary] = []
+        var stories: [ActivityStory] = []
+
+        for i in 1...6 {
+            let host = "host-\(i).example.com"
+            let ip = "198.51.100.\(i)"
+            let isProblem = (i == 6)
+            let pkt = PacketSummary(
+                number: i, timeRelative: Double(i) * 0.1,
+                source: "192.168.1.24", destination: ip,
+                resolvedSource: "Your Mac", resolvedDestination: host,
+                protocolName: "TLSv1.3", length: i * 100, info: "Data",
+                sourcePort: 50000 + i, destinationPort: 443,
+                severity: isProblem ? .error : .normal,
+                category: isProblem ? .error : .web,
+                humanSummary: "HTTPS",
+                processName: i <= 3 ? "Safari" : "Slack"
+            )
+            packets.append(pkt)
+            stories.append(ActivityStory(
+                id: "s\(i)", title: "Your Mac → \(host)", subtitle: "HTTPS",
+                protocolBadge: "HTTPS", packetNumbers: [i], totalBytes: i * 100,
+                startTime: pkt.timeRelative, endTime: pkt.timeRelative,
+                health: pkt.severity, healthSummary: isProblem ? "Connection Reset" : "Healthy",
+                plainEnglishNarrative: "OK", isEncrypted: true, isPlaintextRisk: false,
+                explainTopicKey: "HTTPS", displayFilter: "tcp.stream eq \(i)",
+                processName: pkt.processName
+            ))
+        }
+
+        let topo = ActivityDiagramBuilder.build(
+            selectedStory: nil, stories: stories, packets: packets, allPackets: packets,
+            localContext: localContext, sessionTitle: "Test Session",
+            options: DiagramOptions(kind: .topology, scope: .filteredSession, maxPeers: 3)
+        )
+        #expect(topo.kind == .topology)
+        #expect(topo.omittedCount == 3)
+        let hasOverflowNode = topo.nodes.contains { $0.label == "+3 other hosts" }
+        let keptErrorHost = topo.nodes.contains { $0.label == "host-6.example.com" }
+        #expect(hasOverflowNode)
+        #expect(keptErrorHost)
+
+        let topoMermaid = MermaidDiagramRenderer.render(topo)
+        #expect(topoMermaid.hasPrefix("flowchart LR"))
+
+        let appFlow = ActivityDiagramBuilder.build(
+            selectedStory: nil, stories: stories, packets: packets, allPackets: packets,
+            localContext: localContext, sessionTitle: "Test Session",
+            options: DiagramOptions(kind: .appFlow, scope: .filteredSession, maxPeers: 10)
+        )
+        let hasSafari = appFlow.nodes.contains { $0.label == "Safari" && $0.column == 0 }
+        let hasSlack = appFlow.nodes.contains { $0.label == "Slack" && $0.column == 0 }
+        #expect(hasSafari)
+        #expect(hasSlack)
+        #expect(appFlow.edges.count == 6)
+    }
+
+    @Test("ActivityDiagramBuilder anonymizes IPs consistently and Mermaid sanitizes special characters")
+    func testActivityDiagramAnonymizationAndSanitization() {
+        let pkt = PacketSummary(
+            number: 1, timeRelative: 0.0,
+            source: "192.168.1.24", destination: "2001:4450:4f26:f000::1",
+            resolvedSource: "192.168.1.24", resolvedDestination: "2001:4450:4f26:f000::1",
+            protocolName: "HTTP", length: 200, info: "GET /a?x=1",
+            sourcePort: 54000, destinationPort: 80,
+            httpMethod: "GET", httpHost: "legacy.local", httpURI: "/test\"path;line\n#tag|<>",
+            severity: .caution, category: .web, humanSummary: "HTTP GET"
+        )
+        let story = ActivityStory(
+            id: "http:1", title: "192.168.1.24 → 2001:4450:4f26:f000::1", subtitle: "HTTP",
+            protocolBadge: "HTTP", packetNumbers: [1], totalBytes: 200,
+            startTime: 0.0, endTime: 0.0, health: .caution, healthSummary: "Unencrypted",
+            plainEnglishNarrative: "Plaintext", isEncrypted: false, isPlaintextRisk: true,
+            explainTopicKey: "HTTP", displayFilter: "http"
+        )
+
+        let doc = ActivityDiagramBuilder.buildForStory(
+            story: story,
+            allPackets: [pkt],
+            bookmarks: [1: "Check \"quote\";\nnext | <tag>"],
+            options: DiagramOptions(kind: .sequence, anonymizeIPs: true, includeBookmarks: true)
+        )
+
+        let mermaid = MermaidDiagramRenderer.render(doc)
+        let noRealV4 = !mermaid.contains("192.168.1.24")
+        let noRealV6 = !mermaid.contains("2001:4450:4f26:f000::1")
+        let hasAnonV4 = mermaid.contains("192.0.2.")
+        let hasAnonV6 = mermaid.contains("2001:db8::")
+        let noDoubleQuotesInMsg = !mermaid.contains("\"quote\"")
+        let noAngleBrackets = !mermaid.contains("<tag>")
+        let noSemicolon = !mermaid.contains(";")
+        #expect(noRealV4)
+        #expect(noRealV6)
+        #expect(hasAnonV4)
+        #expect(hasAnonV6)
+        #expect(noDoubleQuotesInMsg)
+        #expect(noAngleBrackets)
+        #expect(noSemicolon)
+    }
+
+    @Test("ReportExporter embeds Mermaid Activity Diagram inside Markdown incident report")
+    func testIncidentReportIncludesMermaidDiagram() {
+        let pkt = PacketSummary(
+            number: 1, timeRelative: 0.1,
+            source: "192.168.1.24", destination: "198.51.100.5",
+            resolvedSource: "Your Mac", resolvedDestination: "example.com",
+            protocolName: "HTTP", length: 150, info: "GET /",
+            sourcePort: 54000, destinationPort: 80,
+            httpMethod: "GET", httpHost: "example.com", httpURI: "/",
+            severity: .caution, category: .web, humanSummary: "Unencrypted GET"
+        )
+        let story = ActivityStory(
+            id: "http:1", title: "Your Mac → example.com", subtitle: "HTTP",
+            protocolBadge: "HTTP", packetNumbers: [1], totalBytes: 150,
+            startTime: 0.1, endTime: 0.1, health: .caution, healthSummary: "Unencrypted",
+            plainEnglishNarrative: "Sent plaintext request from 192.168.1.24 to 198.51.100.5.",
+            isEncrypted: false, isPlaintextRisk: true, explainTopicKey: "HTTP", displayFilter: "http"
+        )
+        let engine = OfflineExplanationEngine()
+        let report = ReportExporter.generateIncidentReport(
+            story: story,
+            packets: [pkt],
+            explanation: engine.explain(story: story),
+            anonymizeIPs: true,
+            includeDiagram: true,
+            bookmarks: [1: "Inspect header"]
+        )
+
+        let hasSection = report.contains("## Activity Diagram")
+        let hasFence = report.contains("```mermaid")
+        let hasSeq = report.contains("sequenceDiagram")
+        let hasBookmark = report.contains("Inspect header")
+        let strippedIP = !report.contains("192.168.1.24") && !report.contains("198.51.100.5")
+        #expect(hasSection)
+        #expect(hasFence)
+        #expect(hasSeq)
+        #expect(hasBookmark)
+        #expect(strippedIP)
+    }
+
+    @Test("WiresharkFilterHelper and alert filters generate valid IPv4, IPv6, and MAC filters for sharkd")
+    func testIPv4AndIPv6GeneratedFiltersValidateWithSharkd() async throws {
+        #expect(WiresharkFilterHelper.hostFilter("198.51.100.77", direction: .addr) == "ip.addr == 198.51.100.77")
+        #expect(WiresharkFilterHelper.hostFilter("2a03:2880:f35b:120:face:b00c:0:167", direction: .addr) == "ipv6.addr == 2a03:2880:f35b:120:face:b00c:0:167")
+        #expect(WiresharkFilterHelper.hostFilter("fe80::1%en0", direction: .dst) == "ipv6.dst == fe80::1")
+        #expect(WiresharkFilterHelper.hostFilter("aa:bb:cc:dd:ee:01", direction: .src) == "eth.src == aa:bb:cc:dd:ee:01")
+        #expect(WiresharkFilterHelper.hostFilter("Broadcast", direction: .addr) == nil)
+
+        var detector = SuspiciousActivityDetector()
+        let context = LocalNetworkContext(
+            localAddresses: ["192.168.1.10", "2001:db8::10"],
+            gatewayAddresses: ["192.168.1.1"]
+        )
+        let settings = AlertSettings(isEnabled: true, sensitivity: .strict)
+
+        // Direct-to-IP IPv6 + IPv4
+        let v6Direct = PacketSummary(
+            number: 1, timeRelative: 1.0,
+            source: "2001:db8::10", destination: "2a03:2880:f35b:120:face:b00c:0:167",
+            protocolName: "TCP", length: 86, info: "SYN",
+            sourcePort: 51000, destinationPort: 443, tcpFlags: "··········S·",
+            severity: .normal, category: .other, humanSummary: "SYN"
+        )
+        let v4Direct = PacketSummary(
+            number: 2, timeRelative: 1.1,
+            source: "192.168.1.10", destination: "198.51.100.77",
+            protocolName: "TCP", length: 60, info: "SYN",
+            sourcePort: 51001, destinationPort: 443, tcpFlags: "··········S·",
+            severity: .normal, category: .other, humanSummary: "SYN"
+        )
+        // IPv6 port scan
+        let v6Scan = (1...8).map { i in
+            PacketSummary(
+                number: 10 + i, timeRelative: 2.0 + Double(i) * 0.2,
+                source: "2001:db8::99", destination: "2001:db8::10",
+                protocolName: "TCP", length: 74, info: "SYN",
+                sourcePort: 40000 + i, destinationPort: 1000 + i, tcpFlags: "··········S·",
+                severity: .normal, category: .other, humanSummary: "SYN"
+            )
+        }
+
+        let (alerts, _) = detector.ingest(
+            packets: [v6Direct, v4Direct] + v6Scan,
+            localContext: context,
+            settings: settings
+        )
+        #expect(alerts.count >= 3)
+
+        let binaries = WiresharkToolchain.detect()
+        let sharkdURL = try #require(binaries.sharkdURL)
+        let client = SharkdClient(binaryURL: sharkdURL)
+        try await client.start()
+        for alert in alerts {
+            let err = try await client.checkFilter(alert.displayFilter)
+            #expect(err == nil)
+        }
+        await client.stop()
+    }
 }

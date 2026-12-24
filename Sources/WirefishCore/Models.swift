@@ -232,6 +232,41 @@ public struct LocalNetworkContext: Sendable, Hashable {
     }
 }
 
+/// Builds type-safe Wireshark display filters for IPv4, IPv6, and MAC addresses.
+public enum WiresharkFilterHelper {
+    public enum Direction: String, Sendable {
+        case addr
+        case src
+        case dst
+    }
+
+    /// Builds a valid Wireshark display filter for an IPv4, IPv6, or MAC address,
+    /// stripping any IPv6 zone ID (e.g. `%en0`). Returns `nil` for non-address tokens like `"Broadcast"`.
+    public static func hostFilter(_ rawAddress: String, direction: Direction = .addr) -> String? {
+        let addr = LocalNetworkContext.normalize(rawAddress)
+        guard !addr.isEmpty else { return nil }
+
+        // Check MAC address first (6 colon-separated 2-hex-char octets)
+        let colonParts = addr.split(separator: ":", omittingEmptySubsequences: false)
+        if colonParts.count == 6 && colonParts.allSatisfy({ $0.count == 2 && UInt8($0, radix: 16) != nil }) {
+            return "eth.\(direction.rawValue) == \(addr)"
+        }
+
+        // IPv6 address
+        if addr.contains(":") {
+            return "ipv6.\(direction.rawValue) == \(addr)"
+        }
+
+        // IPv4 address (4 decimal octets 0...255)
+        let dotParts = addr.split(separator: ".", omittingEmptySubsequences: false)
+        if dotParts.count == 4 && dotParts.allSatisfy({ Int($0).map { (0...255).contains($0) } ?? false }) {
+            return "ip.\(direction.rawValue) == \(addr)"
+        }
+
+        return nil
+    }
+}
+
 /// Process metadata resolved from `lsof` + `proc_pidpath` for native macOS app attribution.
 public struct ProcessInfoRecord: Sendable, Hashable {
     public let pid: Int32

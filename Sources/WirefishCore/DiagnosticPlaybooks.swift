@@ -274,8 +274,8 @@ public enum LANDiscoveryBuilder {
             }
 
             let filter: String
-            if let primaryIP = sortedIPs.first {
-                filter = primaryIP.contains(":") ? "ipv6.addr == \(primaryIP)" : "ip.addr == \(primaryIP)"
+            if let primaryIP = sortedIPs.first, let hostFilter = WiresharkFilterHelper.hostFilter(primaryIP, direction: .addr) {
+                filter = hostFilter
             } else if let mac = acc.mac {
                 filter = "eth.addr == \(mac)"
             } else {
