@@ -44,11 +44,32 @@ public actor LiveCaptureManager {
         tlsKeylogPath: String? = nil,
         maxCaptureFileMB: Int = 0
     ) throws -> (fileURL: URL, stream: AsyncThrowingStream<[PacketSummary], Error>) {
+        try startLiveCapture(
+            interfaces: [interface],
+            binaries: binaries,
+            tlsKeylogPath: tlsKeylogPath,
+            maxCaptureFileMB: maxCaptureFileMB
+        )
+    }
+
+    /// Starts live capture across one or more interfaces (e.g. `en0` + `lo0` for AI/MCP tracing),
+    /// deduplicating interface device names automatically.
+    public func startLiveCapture(
+        interfaces: [NetworkInterface],
+        binaries: WiresharkBinaries,
+        tlsKeylogPath: String? = nil,
+        maxCaptureFileMB: Int = 0
+    ) throws -> (fileURL: URL, stream: AsyncThrowingStream<[PacketSummary], Error>) {
         guard let dumpcapURL = binaries.dumpcapURL, let tsharkURL = binaries.tsharkURL else {
             throw CaptureError.missingBinaries
         }
         guard binaries.hasCapturePermission else {
             throw CaptureError.permissionDenied
+        }
+        var seenDevices = Set<String>()
+        let uniqueInterfaces = interfaces.filter { seenDevices.insert($0.deviceName).inserted }
+        guard !uniqueInterfaces.isEmpty else {
+            throw CaptureError.failedToStart("No network interface selected.")
         }
 
         stopCurrentProcessesOnly()
@@ -63,7 +84,13 @@ public actor LiveCaptureManager {
 
         let dumpcap = Process()
         dumpcap.executableURL = dumpcapURL
-        dumpcap.arguments = ["-i", interface.deviceName, "-q", "-w", "-"]
+        var dumpcapArgs: [String] = []
+        for iface in uniqueInterfaces {
+            dumpcapArgs.append("-i")
+            dumpcapArgs.append(iface.deviceName)
+        }
+        dumpcapArgs.append(contentsOf: ["-q", "-w", "-"])
+        dumpcap.arguments = dumpcapArgs
         let dumpcapOut = Pipe()
         let dumpcapErr = Pipe()
         dumpcap.standardOutput = dumpcapOut

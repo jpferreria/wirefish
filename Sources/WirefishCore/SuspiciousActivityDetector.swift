@@ -311,6 +311,92 @@ public struct SuspiciousActivityDetector: Sendable {
                     }
                 }
             }
+
+            // 8. Local AI Runtime Connected Outside (Ollama / LM Studio / llama.cpp)
+            if settings.isRuleEnabled(.localAIRuntimeOutbound),
+               let runtime = AITrafficAnalyzer.localRuntimeProvider(
+                   processName: packet.processName,
+                   commandLine: packet.processCommandLine,
+                   port: nil
+               ),
+               !isLocalOrPrivate(dstNorm, context: localContext),
+               !isLoopbackAddress(dstNorm) {
+                let host = packet.tlsSNI ?? packet.httpHost ?? packet.resolvedDestination
+                let isRegistry = AITrafficAnalyzer.isOfficialModelRegistry(host)
+                    || AITrafficAnalyzer.isOfficialModelRegistry(packet.resolvedDestination)
+                let severity: AlertSeverity = isRegistry ? .low : .high
+                let actor = packet.processName ?? runtime.displayName
+                let alertTitle = isRegistry
+                    ? "Local AI runtime contacted model registry"
+                    : "Local AI runtime connected outside"
+                let alertSummary = isRegistry
+                    ? "\(actor) reached official registry \(host) (e.g. model pull or metadata check)."
+                    : "\(actor) opened an unexpected outbound connection to \(host)."
+                let alertDetails = "Packet #\(packet.number): local AI runtime `\(actor)` contacted external host `\(host)` (port \(packet.destinationPort ?? 0))."
+                let filter = WiresharkFilterHelper.hostFilter(packet.destination, direction: .addr) ?? "frame.number == \(packet.number)"
+                if let emitted = recordAlert(
+                    dedupeKey: "localAIRuntimeOutbound:\(actor.lowercased()):\(host.lowercased())",
+                    rule: .localAIRuntimeOutbound,
+                    severity: severity,
+                    title: alertTitle,
+                    summary: alertSummary,
+                    details: alertDetails,
+                    packet: packet,
+                    displayFilter: filter,
+                    eventTime: packet.timeRelative,
+                    settings: settings
+                ) {
+                    newlyTriggered.append(emitted)
+                }
+            }
+
+            // 9. MCP Server Contacted External Host
+            if settings.isRuleEnabled(.mcpExternalAccess),
+               AITrafficAnalyzer.isMCPProcess(processName: packet.processName, commandLine: packet.processCommandLine),
+               !isLocalOrPrivate(dstNorm, context: localContext),
+               !isLoopbackAddress(dstNorm) {
+                let host = packet.tlsSNI ?? packet.httpHost ?? packet.resolvedDestination
+                let actor = packet.processName ?? "MCP Server"
+                let filter = WiresharkFilterHelper.hostFilter(packet.destination, direction: .addr) ?? "frame.number == \(packet.number)"
+                if let emitted = recordAlert(
+                    dedupeKey: "mcpExternalAccess:\(actor.lowercased()):\(host.lowercased())",
+                    rule: .mcpExternalAccess,
+                    severity: .medium,
+                    title: "MCP server contacted external host",
+                    summary: "\(actor) connected to \(host).",
+                    details: "Packet #\(packet.number): MCP subprocess `\(actor)` reached external service `\(host)` (port \(packet.destinationPort ?? 0)).",
+                    packet: packet,
+                    displayFilter: filter,
+                    eventTime: packet.timeRelative,
+                    settings: settings
+                ) {
+                    newlyTriggered.append(emitted)
+                }
+            }
+
+            // 10. AI API Key Sent Over Plaintext HTTP (Non-Loopback)
+            if settings.isRuleEnabled(.plaintextAIKey),
+               proto == "HTTP",
+               !isLoopbackAddress(dstNorm),
+               !localContext.isLocalAddress(dstNorm),
+               (packet.hasHTTPAuthorization || (packet.httpURI ?? "").lowercased().contains("key=")),
+               AITrafficAnalyzer.isAIPacket(packet) {
+                let host = packet.httpHost ?? packet.resolvedDestination
+                if let emitted = recordAlert(
+                    dedupeKey: "plaintextAIKey:\(host.lowercased())",
+                    rule: .plaintextAIKey,
+                    severity: .high,
+                    title: "AI API key sent over unencrypted HTTP",
+                    summary: "An AI request with credentials was sent in plaintext to \(host).",
+                    details: "Packet #\(packet.number) sent an Authorization header or API key query parameter over unencrypted HTTP to `\(host)`. Always use HTTPS for external AI APIs and rotate exposed keys.",
+                    packet: packet,
+                    displayFilter: packet.streamId.map { streamFilter(from: $0) } ?? "http",
+                    eventTime: packet.timeRelative,
+                    settings: settings
+                ) {
+                    newlyTriggered.append(emitted)
+                }
+            }
         }
 
         return (newlyTriggered, currentAlerts())

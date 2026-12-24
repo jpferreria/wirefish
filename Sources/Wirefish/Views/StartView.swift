@@ -59,16 +59,39 @@ struct StartView: View {
                         VStack(alignment: .leading, spacing: 2) {
                             Text("Live Wi-Fi capture needs macOS BPF permissions")
                                 .font(.headline)
-                            Text("You can explore the Interactive Demo or open any `.pcap` file right now, or enable live capture in one step.")
+                            Text("You can explore the Interactive Demo or open any `.pcap` file right now, or enable live capture directly with Touch ID / admin password.")
                                 .font(.callout)
                                 .foregroundStyle(.secondary)
+                            if let err = state.permissionErrorMessage {
+                                Text(err)
+                                    .font(.caption)
+                                    .foregroundStyle(.red)
+                                    .padding(.top, 2)
+                            }
                         }
                         Spacer()
-                        Button("Setup Live Capture…") {
-                            state.showSetupSheet = true
+                        HStack(spacing: 8) {
+                            Button {
+                                Task { await state.enableLiveCapturePermissions() }
+                            } label: {
+                                HStack(spacing: 5) {
+                                    if state.isEnablingCapturePermission {
+                                        ProgressView()
+                                            .controlSize(.mini)
+                                    }
+                                    Text(state.isEnablingCapturePermission ? "Enabling…" : "Enable Now…")
+                                }
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .controlSize(.small)
+                            .disabled(state.isEnablingCapturePermission)
+
+                            Button("Details…") {
+                                state.showSetupSheet = true
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
                         }
-                        .buttonStyle(.borderedProminent)
-                        .controlSize(.small)
                     }
                     .padding(14)
                     .background(Color.orange.opacity(0.10), in: RoundedRectangle(cornerRadius: 12))
@@ -206,6 +229,23 @@ struct StartView: View {
                         state.showCaptureOptionsSheet = true
                     } label: {
                         Label("Ring Buffer & Auto-Stop…", systemImage: "slider.horizontal.3")
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+
+                    Button {
+                        Task { await state.startAITraceCapture() }
+                    } label: {
+                        Label("Trace AI & MCP (Wi-Fi + Localhost)", systemImage: "brain")
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .disabled(!state.binaries.isLiveCaptureReady)
+
+                    Button {
+                        state.showAIProxySheet = true
+                    } label: {
+                        Label("Local AI Trace Proxy…", systemImage: "bolt.horizontal.circle")
                     }
                     .buttonStyle(.bordered)
                     .controlSize(.small)

@@ -6,6 +6,7 @@ public enum DiagnosticPlaybook: String, Sendable, Hashable, CaseIterable, Identi
     case connectionFailures
     case localDevices
     case unencryptedLeaks
+    case aiAndMCP
 
     public var id: String { rawValue }
 
@@ -15,6 +16,7 @@ public enum DiagnosticPlaybook: String, Sendable, Hashable, CaseIterable, Identi
         case .connectionFailures: return "Why did a connection fail?"
         case .localDevices: return "What's on my Wi-Fi?"
         case .unencryptedLeaks: return "Check for unencrypted leaks"
+        case .aiAndMCP: return "Trace AI & MCP connections"
         }
     }
 
@@ -24,6 +26,7 @@ public enum DiagnosticPlaybook: String, Sendable, Hashable, CaseIterable, Identi
         case .connectionFailures: return "Connection Failures"
         case .localDevices: return "Wi-Fi Devices"
         case .unencryptedLeaks: return "Unencrypted Leaks"
+        case .aiAndMCP: return "AI & MCP Trace"
         }
     }
 
@@ -33,6 +36,7 @@ public enum DiagnosticPlaybook: String, Sendable, Hashable, CaseIterable, Identi
         case .connectionFailures: return "TCP resets, failed DNS lookups, and HTTP 4xx/5xx errors"
         case .localDevices: return "Discover routers, Macs, phones, and smart gadgets on your LAN"
         case .unencryptedLeaks: return "Plaintext HTTP, logins, FTP (21), and Telnet (23) traffic"
+        case .aiAndMCP: return "Audit Ollama outbound calls, Gemini/OpenAI APIs, and MCP tools"
         }
     }
 
@@ -42,6 +46,7 @@ public enum DiagnosticPlaybook: String, Sendable, Hashable, CaseIterable, Identi
         case .connectionFailures: return "wifi.exclamationmark"
         case .localDevices: return "house.and.flag.fill"
         case .unencryptedLeaks: return "lock.open.trianglebadge.exclamationmark"
+        case .aiAndMCP: return "brain"
         }
     }
 
@@ -55,6 +60,8 @@ public enum DiagnosticPlaybook: String, Sendable, Hashable, CaseIterable, Identi
             return "arp || mdns || ssdp || icmp || icmpv6"
         case .unencryptedLeaks:
             return "(http && !tls) || tcp.port == 21 || tcp.port == 23"
+        case .aiAndMCP:
+            return FilterPreset.aiAndMCP.displayFilter
         }
     }
 
@@ -74,6 +81,8 @@ public enum DiagnosticPlaybook: String, Sendable, Hashable, CaseIterable, Identi
         case .unencryptedLeaks:
             let ports = [packet.sourcePort, packet.destinationPort].compactMap { $0 }
             return proto == "HTTP" || ports.contains(21) || ports.contains(23) || packet.hasHTTPAuthorization
+        case .aiAndMCP:
+            return AITrafficAnalyzer.isAIPacket(packet)
         }
     }
 }

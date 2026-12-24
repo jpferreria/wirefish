@@ -88,7 +88,8 @@ public struct FlowGrouper: Sendable {
                 resolvedDestination: dst,
                 processName: procInfo?.name,
                 processPID: procInfo?.pid,
-                appBundlePath: procInfo?.appBundlePath
+                appBundlePath: procInfo?.appBundlePath,
+                processCommandLine: procInfo?.commandLine
             )
         }
     }

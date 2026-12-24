@@ -30,6 +30,9 @@ struct ContentView: View {
         .sheet(isPresented: $state.showDiagramSheet) {
             ActivityDiagramSheet(state: state)
         }
+        .sheet(isPresented: $state.showAIProxySheet) {
+            AITraceProxySheet(state: state)
+        }
         .sheet(item: $state.aiDiagnosisRequest) { target in
             AIDiagnosisSheet(state: state, target: target)
         }
@@ -106,6 +109,8 @@ struct ContentView: View {
                         AppsActivityView(state: state)
                     } else if state.viewMode == .devices {
                         LocalDevicesView(state: state)
+                    } else if state.viewMode == .aiTrace {
+                        AITraceView(state: state)
                     } else {
                         PacketListView(state: state)
                     }
@@ -213,7 +218,7 @@ struct ContentView: View {
                     }
                 }
                 .pickerStyle(.segmented)
-                .frame(width: 390)
+                .frame(width: 470)
             }
         }
 

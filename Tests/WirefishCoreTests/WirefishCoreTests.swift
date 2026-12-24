@@ -909,6 +909,13 @@ struct WirefishCoreTests {
                 let hasTelnet = packets.contains { $0.destinationPort == 23 || $0.sourcePort == 23 }
                 #expect(hasAuth)
                 #expect(hasTelnet)
+            case .aiAndMCP:
+                let hasOllamaModel = packets.contains { $0.aiModelName == "llama3.2" }
+                let hasMCPTool = packets.contains { $0.mcpMethod == "tools/call" && $0.aiToolNames.contains("search_issues") }
+                let hasGeminiSNI = packets.contains { $0.tlsSNI == "generativelanguage.googleapis.com" }
+                #expect(hasOllamaModel)
+                #expect(hasMCPTool)
+                #expect(hasGeminiSNI)
             }
         }
     }
@@ -1194,5 +1201,177 @@ struct WirefishCoreTests {
             #expect(err == nil)
         }
         await client.stop()
+    }
+
+    @Test("CapturePermissionManager builds safe privileged shell commands and AppleScript prompts")
+    func testCapturePermissionManagerCommandAndAppleScriptGeneration() {
+        #expect(CapturePermissionManager.isValidUnixUsername("jerry"))
+        #expect(CapturePermissionManager.isValidUnixUsername("john.doe-1_2"))
+        #expect(!CapturePermissionManager.isValidUnixUsername(""))
+        #expect(!CapturePermissionManager.isValidUnixUsername("a; rm -rf /"))
+        #expect(!CapturePermissionManager.isValidUnixUsername("user name"))
+        #expect(!CapturePermissionManager.isValidUnixUsername("$(whoami)"))
+
+        let chmodCmd = CapturePermissionManager.buildPrivilegedShellCommand(
+            hasChmodBPF: true,
+            hasLaunchDaemonPlist: true,
+            currentUsername: "jerry"
+        )
+        let hasScript = chmodCmd.contains("ChmodBPF")
+        let hasDsedit = chmodCmd.contains("dseditgroup") && chmodCmd.contains("'jerry'")
+        let hasBootstrap = chmodCmd.contains("launchctl bootstrap system")
+        #expect(hasScript)
+        #expect(hasDsedit)
+        #expect(hasBootstrap)
+
+        let injectedCmd = CapturePermissionManager.buildPrivilegedShellCommand(
+            hasChmodBPF: true,
+            hasLaunchDaemonPlist: false,
+            currentUsername: "bad;whoami"
+        )
+        #expect(!injectedCmd.contains("dseditgroup"))
+
+        let fallbackCmd = CapturePermissionManager.buildPrivilegedShellCommand(
+            hasChmodBPF: false,
+            hasLaunchDaemonPlist: false,
+            currentUsername: "jerry"
+        )
+        #expect(fallbackCmd == "chgrp admin /dev/bpf* && chmod g+rw /dev/bpf*")
+
+        let script = CapturePermissionManager.buildAppleScript(
+            shellCommand: "echo \"hello\"",
+            prompt: "Allow \"Wirefish\"?"
+        )
+        let hasEscapedCmd = script.contains("echo \\\"hello\\\"")
+        let hasEscapedPrompt = script.contains("Allow \\\"Wirefish\\\"?")
+        let hasAdmin = script.contains("with administrator privileges")
+        #expect(hasEscapedCmd)
+        #expect(hasEscapedPrompt)
+        #expect(hasAdmin)
+
+        #expect(CapturePermissionManager.isCancellationError(exitCode: 1, stderr: "execution error: User canceled. (-128)"))
+        #expect(!CapturePermissionManager.isCancellationError(exitCode: 1, stderr: "Permission denied"))
+        #expect(!CapturePermissionManager.isCancellationError(exitCode: 0, stderr: "User canceled"))
+    }
+
+    @Test("AIPayloadParser extracts Gemini/OpenAI/Anthropic/MCP metadata and ProcessAttribution labels MCP servers")
+    func testAIPayloadParserAndProcessMCPAttribution() {
+        let geminiJSON = Data(#"{"candidates":[{"content":{"parts":[{"functionCall":{"name":"lookup_ticket"}}]}}]}"#.utf8)
+        let geminiMeta = AIPayloadParser.extractMetadata(
+            from: geminiJSON,
+            uri: "/v1beta/models/gemini-2.5-flash:generateContent?key=secret123"
+        )
+        #expect(geminiMeta.model == "gemini-2.5-flash")
+        #expect(geminiMeta.toolNames == ["lookup_ticket"])
+
+        let redacted = AIPayloadParser.redactQuerySecrets(in: "/v1beta/models/gemini-2.5-flash:generateContent?key=secret123&alt=sse")
+        #expect(!redacted.contains("secret123"))
+        #expect(redacted.contains("key=<redacted>"))
+
+        let anthropicJSON = Data(#"{"model":"claude-sonnet-4","content":[{"type":"tool_use","name":"read_file"}]}"#.utf8)
+        let anthropicMeta = AIPayloadParser.extractMetadata(from: anthropicJSON)
+        #expect(anthropicMeta.model == "claude-sonnet-4")
+        #expect(anthropicMeta.toolNames == ["read_file"])
+
+        let sseData = Data("data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"function\":{\"name\":\"run_sql\"}}]}}]}\n\ndata: [DONE]\n".utf8)
+        let sseMeta = AIPayloadParser.extractMetadata(from: sseData)
+        #expect(sseMeta.toolNames == ["run_sql"])
+
+        let hex = "7b226d6f64656c223a226c6c616d61332e32227d"
+        let decoded = AIPayloadParser.decodeTsharkHexBytes(hex)
+        #expect(decoded != nil)
+        let decodedMeta = AIPayloadParser.extractMetadata(from: decoded ?? Data())
+        #expect(decodedMeta.model == "llama3.2")
+
+        let lsofSample = """
+        p4242
+        cnode
+        n127.0.0.1:59001->127.0.0.1:3001
+        """
+        let psSample: [Int32: (ppid: Int32, args: String)] = [
+            4242: (ppid: 1, args: "node /opt/mcp/@modelcontextprotocol/server-github/index.js")
+        ]
+        let parsed = ProcessAttribution.parseLsofOutput(lsofSample, psMap: psSample, resolveExecutablePath: { _ in "/opt/homebrew/bin/node" })
+        let procName = parsed[59001]?.name ?? ""
+        #expect(procName == "MCP: server-github (node)")
+    }
+
+    @Test("AI watchdog rules distinguish Ollama registry (Low) from unknown outbound (High), MCP external, and plaintext AI key")
+    func testAIWatchdogAlertsOllamaOutboundAndMCPExternal() {
+        var detector = SuspiciousActivityDetector()
+        let context = LocalNetworkContext(localAddresses: ["192.168.1.24"], gatewayAddresses: ["192.168.1.1"])
+        let settings = AlertSettings(isEnabled: true, sensitivity: .balanced)
+
+        let ollamaRegistry = PacketSummary(
+            number: 1, timeRelative: 1.0, source: "192.168.1.24", destination: "34.120.132.10",
+            resolvedDestination: "registry.ollama.ai", protocolName: "TLSv1.3", length: 200, info: "Client Hello",
+            sourcePort: 50000, destinationPort: 443, tlsSNI: "registry.ollama.ai",
+            severity: .normal, category: .web, humanSummary: "TLS", processName: "ollama"
+        )
+        let ollamaUnknown = PacketSummary(
+            number: 2, timeRelative: 2.0, source: "192.168.1.24", destination: "198.51.100.99",
+            resolvedDestination: "unknown.badhost.example", protocolName: "TLSv1.3", length: 200, info: "Client Hello",
+            sourcePort: 50001, destinationPort: 443, tlsSNI: "unknown.badhost.example",
+            severity: .normal, category: .web, humanSummary: "TLS", processName: "ollama"
+        )
+        let mcpExternal = PacketSummary(
+            number: 3, timeRelative: 3.0, source: "192.168.1.24", destination: "140.82.114.6",
+            resolvedDestination: "api.github.com", protocolName: "TLSv1.3", length: 200, info: "Client Hello",
+            sourcePort: 50002, destinationPort: 443, tlsSNI: "api.github.com",
+            severity: .normal, category: .web, humanSummary: "TLS", processName: "MCP: server-github (node)"
+        )
+        let plaintextKey = PacketSummary(
+            number: 4, timeRelative: 4.0, source: "192.168.1.24", destination: "203.0.113.55",
+            resolvedDestination: "203.0.113.55", protocolName: "HTTP", length: 240, info: "POST /v1/chat/completions",
+            sourcePort: 50003, destinationPort: 80, httpMethod: "POST", httpHost: "203.0.113.55", httpURI: "/v1/chat/completions",
+            hasHTTPAuthorization: true, severity: .caution, category: .web, humanSummary: "HTTP POST"
+        )
+
+        let (alerts, _) = detector.ingest(
+            packets: [ollamaRegistry, ollamaUnknown, mcpExternal, plaintextKey],
+            localContext: context,
+            settings: settings
+        )
+
+        let regAlert = alerts.first { $0.rule == .localAIRuntimeOutbound && $0.destination == "registry.ollama.ai" }
+        let unknownAlert = alerts.first { $0.rule == .localAIRuntimeOutbound && $0.destination == "unknown.badhost.example" }
+        let mcpAlert = alerts.first { $0.rule == .mcpExternalAccess }
+        let keyAlert = alerts.first { $0.rule == .plaintextAIKey }
+
+        #expect(regAlert?.severity == .low)
+        #expect(unknownAlert?.severity == .high)
+        #expect(mcpAlert?.severity == .medium)
+        #expect(keyAlert?.severity == .high)
+
+        // Confirm balanced sensitivity keeps Low silent in Alert Bell and notifies High
+        #expect(settings.shouldNotifySystem(severity: .low) == false)
+        #expect(settings.shouldNotifySystem(severity: .high) == true)
+    }
+
+    @Test("AITraceProxyServer resolves upstream prefixes and binds/stops cleanly on loopback")
+    func testAITraceProxyRoutingAndLifecycle() async throws {
+        let gemini = AITraceProxyServer.resolveUpstream(requestTarget: "/gemini/v1beta/models/gemini-2.5-flash:generateContent")
+        #expect(gemini?.provider == .gemini)
+        #expect(gemini?.upstreamURL.host == "generativelanguage.googleapis.com")
+
+        let openai = AITraceProxyServer.resolveUpstream(requestTarget: "/openai/v1/chat/completions")
+        #expect(openai?.provider == .openAI)
+        #expect(openai?.upstreamURL.host == "api.openai.com")
+
+        let anthropic = AITraceProxyServer.resolveUpstream(requestTarget: "/anthropic/v1/messages")
+        #expect(anthropic?.provider == .anthropic)
+        #expect(anthropic?.upstreamURL.host == "api.anthropic.com")
+
+        let ollama = AITraceProxyServer.resolveUpstream(requestTarget: "/ollama/api/chat")
+        #expect(ollama?.provider == .ollama)
+        #expect(ollama?.upstreamURL.host == "127.0.0.1")
+
+        #expect(AITraceProxyServer.resolveUpstream(requestTarget: "/unknown/path") == nil)
+
+        let proxy = AITraceProxyServer()
+        let (port, _) = try await proxy.start(port: 0)
+        #expect(port > 0)
+        await proxy.stop()
+        #expect(await proxy.currentPort() == 0)
     }
 }

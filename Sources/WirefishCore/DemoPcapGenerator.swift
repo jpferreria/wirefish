@@ -7,6 +7,7 @@ public enum DemoScenario: String, Sendable, Hashable, CaseIterable, Identifiable
     case flakyWiFi
     case firewallBlocked
     case unencryptedLogin
+    case aiAndMCP
 
     public var id: String { rawValue }
 
@@ -16,6 +17,7 @@ public enum DemoScenario: String, Sendable, Hashable, CaseIterable, Identifiable
         case .flakyWiFi: return "Flaky Wi-Fi & Packet Loss"
         case .firewallBlocked: return "Blocked Port & Port Scan"
         case .unencryptedLogin: return "Unencrypted Login Risk"
+        case .aiAndMCP: return "AI & MCP Agent Trace"
         }
     }
 
@@ -25,6 +27,7 @@ public enum DemoScenario: String, Sendable, Hashable, CaseIterable, Identifiable
         case .flakyWiFi: return "Slow 220ms handshake with TCP retransmissions and duplicate ACKs"
         case .firewallBlocked: return "NXDOMAIN error, RST rejection, and an 8-port scan sweep"
         case .unencryptedLogin: return "Plaintext HTTP POST login, Authorization header, and Telnet (23)"
+        case .aiAndMCP: return "Ollama chat + tool call, MCP tools/call, Gemini API, registry & key leak"
         }
     }
 
@@ -34,6 +37,7 @@ public enum DemoScenario: String, Sendable, Hashable, CaseIterable, Identifiable
         case .flakyWiFi: return "wifi.exclamationmark"
         case .firewallBlocked: return "shield.slash"
         case .unencryptedLogin: return "lock.open.trianglebadge.exclamationmark"
+        case .aiAndMCP: return "brain"
         }
     }
 }
@@ -55,6 +59,8 @@ public enum DemoPcapGenerator {
             try writeFirewallBlockedCapture(at: fileURL)
         case .unencryptedLogin:
             try writeUnencryptedLoginCapture(at: fileURL)
+        case .aiAndMCP:
+            try writeAIAndMCPCapture(at: fileURL)
         }
     }
 
@@ -393,6 +399,142 @@ public enum DemoPcapGenerator {
         builder.append(timestampOffsetUs: 118_000, frame: tcpFrame(
             srcMac: macRouter, dstMac: macClient, srcIP: ipPortal, dstIP: ipClient,
             srcPort: 23, dstPort: 57201, seq: 0, ack: 90_001, flags: 0x14
+        ))
+
+        let parentDir = fileURL.deletingLastPathComponent()
+        try FileManager.default.createDirectory(at: parentDir, withIntermediateDirectories: true)
+        try builder.data.write(to: fileURL)
+    }
+
+    private static func writeAIAndMCPCapture(at fileURL: URL) throws {
+        var builder = PcapWriter()
+        let macClient: [UInt8] = [0x2C, 0xCA, 0x16, 0x43, 0x88, 0xE0]
+        let macRouter: [UInt8] = [0xA4, 0x2B, 0xB0, 0x11, 0x22, 0x33]
+        let macLoop: [UInt8] = [0x00, 0x00, 0x00, 0x00, 0x00, 0x01]
+
+        let ipLoop: [UInt8] = [127, 0, 0, 1]
+        let ipClient: [UInt8] = [192, 168, 1, 24]
+        let ipRouter: [UInt8] = [192, 168, 1, 1]
+        let ipGemini: [UInt8] = [142, 250, 190, 42]
+        let ipOllamaReg: [UInt8] = [34, 120, 132, 10]
+        let ipInsecureAI: [UInt8] = [203, 0, 113, 55]
+
+        // 1. Local Ollama /api/chat (port 11434) with model llama3.2 & tool_calls response
+        let ollamaReqBody = #"{"model":"llama3.2","messages":[{"role":"user","content":"Check weather"}]}"#
+        let ollamaRespBody = #"{"model":"llama3.2","message":{"role":"assistant","tool_calls":[{"function":{"name":"get_weather","arguments":{"city":"SF"}}}]}}"#
+        let ollamaReq = Array("POST /api/chat HTTP/1.1\r\nHost: 127.0.0.1:11434\r\nContent-Type: application/json\r\nContent-Length: \(ollamaReqBody.utf8.count)\r\n\r\n\(ollamaReqBody)".utf8)
+        let ollamaResp = Array("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: \(ollamaRespBody.utf8.count)\r\n\r\n\(ollamaRespBody)".utf8)
+
+        builder.append(timestampOffsetUs: 0, frame: tcpFrame(
+            srcMac: macLoop, dstMac: macLoop, srcIP: ipLoop, dstIP: ipLoop,
+            srcPort: 58100, dstPort: 11434, seq: 1_000, ack: 0, flags: 0x02
+        ))
+        builder.append(timestampOffsetUs: 1_000, frame: tcpFrame(
+            srcMac: macLoop, dstMac: macLoop, srcIP: ipLoop, dstIP: ipLoop,
+            srcPort: 11434, dstPort: 58100, seq: 2_000, ack: 1_001, flags: 0x12
+        ))
+        builder.append(timestampOffsetUs: 2_000, frame: tcpFrame(
+            srcMac: macLoop, dstMac: macLoop, srcIP: ipLoop, dstIP: ipLoop,
+            srcPort: 58100, dstPort: 11434, seq: 1_001, ack: 2_001, flags: 0x18, payload: ollamaReq
+        ))
+        builder.append(timestampOffsetUs: 42_000, frame: tcpFrame(
+            srcMac: macLoop, dstMac: macLoop, srcIP: ipLoop, dstIP: ipLoop,
+            srcPort: 11434, dstPort: 58100, seq: 2_001, ack: 1_001 + UInt32(ollamaReq.count), flags: 0x18, payload: ollamaResp
+        ))
+
+        // 2. Local MCP /mcp JSON-RPC 2.0 tools/call (search_issues)
+        let mcpReqBody = #"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"search_issues","arguments":{"q":"timeout"}}}"#
+        let mcpRespBody = #"{"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":"Found 2 issues"}]}}"#
+        let mcpReq = Array("POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:3001\r\nContent-Type: application/json\r\nContent-Length: \(mcpReqBody.utf8.count)\r\n\r\n\(mcpReqBody)".utf8)
+        let mcpResp = Array("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: \(mcpRespBody.utf8.count)\r\n\r\n\(mcpRespBody)".utf8)
+
+        builder.append(timestampOffsetUs: 60_000, frame: tcpFrame(
+            srcMac: macLoop, dstMac: macLoop, srcIP: ipLoop, dstIP: ipLoop,
+            srcPort: 58101, dstPort: 3001, seq: 5_000, ack: 0, flags: 0x02
+        ))
+        builder.append(timestampOffsetUs: 61_000, frame: tcpFrame(
+            srcMac: macLoop, dstMac: macLoop, srcIP: ipLoop, dstIP: ipLoop,
+            srcPort: 3001, dstPort: 58101, seq: 6_000, ack: 5_001, flags: 0x12
+        ))
+        builder.append(timestampOffsetUs: 62_000, frame: tcpFrame(
+            srcMac: macLoop, dstMac: macLoop, srcIP: ipLoop, dstIP: ipLoop,
+            srcPort: 58101, dstPort: 3001, seq: 5_001, ack: 6_001, flags: 0x18, payload: mcpReq
+        ))
+        builder.append(timestampOffsetUs: 88_000, frame: tcpFrame(
+            srcMac: macLoop, dstMac: macLoop, srcIP: ipLoop, dstIP: ipLoop,
+            srcPort: 3001, dstPort: 58101, seq: 6_001, ack: 5_001 + UInt32(mcpReq.count), flags: 0x18, payload: mcpResp
+        ))
+
+        // 3. Google Gemini DNS + TLS Client Hello
+        builder.append(timestampOffsetUs: 110_000, frame: udpFrame(
+            srcMac: macClient, dstMac: macRouter, srcIP: ipClient, dstIP: ipRouter,
+            srcPort: 58110, dstPort: 53,
+            payload: dnsQuery(txId: 0x5101, domain: "generativelanguage.googleapis.com")
+        ))
+        builder.append(timestampOffsetUs: 122_000, frame: udpFrame(
+            srcMac: macRouter, dstMac: macClient, srcIP: ipRouter, dstIP: ipClient,
+            srcPort: 53, dstPort: 58110,
+            payload: dnsResponseA(txId: 0x5101, domain: "generativelanguage.googleapis.com", answerIP: ipGemini)
+        ))
+        builder.append(timestampOffsetUs: 125_000, frame: tcpFrame(
+            srcMac: macClient, dstMac: macRouter, srcIP: ipClient, dstIP: ipGemini,
+            srcPort: 58120, dstPort: 443, seq: 10_000, ack: 0, flags: 0x02
+        ))
+        builder.append(timestampOffsetUs: 140_000, frame: tcpFrame(
+            srcMac: macRouter, dstMac: macClient, srcIP: ipGemini, dstIP: ipClient,
+            srcPort: 443, dstPort: 58120, seq: 20_000, ack: 10_001, flags: 0x12
+        ))
+        builder.append(timestampOffsetUs: 145_000, frame: tcpFrame(
+            srcMac: macClient, dstMac: macRouter, srcIP: ipClient, dstIP: ipGemini,
+            srcPort: 58120, dstPort: 443, seq: 10_001, ack: 20_001, flags: 0x18,
+            payload: tlsClientHello(serverName: "generativelanguage.googleapis.com")
+        ))
+
+        // 4. Ollama Registry DNS + TLS Client Hello
+        builder.append(timestampOffsetUs: 200_000, frame: udpFrame(
+            srcMac: macClient, dstMac: macRouter, srcIP: ipClient, dstIP: ipRouter,
+            srcPort: 58130, dstPort: 53,
+            payload: dnsQuery(txId: 0x5102, domain: "registry.ollama.ai")
+        ))
+        builder.append(timestampOffsetUs: 215_000, frame: udpFrame(
+            srcMac: macRouter, dstMac: macClient, srcIP: ipRouter, dstIP: ipClient,
+            srcPort: 53, dstPort: 58130,
+            payload: dnsResponseA(txId: 0x5102, domain: "registry.ollama.ai", answerIP: ipOllamaReg)
+        ))
+        builder.append(timestampOffsetUs: 220_000, frame: tcpFrame(
+            srcMac: macClient, dstMac: macRouter, srcIP: ipClient, dstIP: ipOllamaReg,
+            srcPort: 58140, dstPort: 443, seq: 30_000, ack: 0, flags: 0x02
+        ))
+        builder.append(timestampOffsetUs: 235_000, frame: tcpFrame(
+            srcMac: macRouter, dstMac: macClient, srcIP: ipOllamaReg, dstIP: ipClient,
+            srcPort: 443, dstPort: 58140, seq: 40_000, ack: 30_001, flags: 0x12
+        ))
+        builder.append(timestampOffsetUs: 240_000, frame: tcpFrame(
+            srcMac: macClient, dstMac: macRouter, srcIP: ipClient, dstIP: ipOllamaReg,
+            srcPort: 58140, dstPort: 443, seq: 30_001, ack: 40_001, flags: 0x18,
+            payload: tlsClientHello(serverName: "registry.ollama.ai")
+        ))
+
+        // 5. Plaintext external AI API key risk (HTTP + Authorization)
+        let badBody = #"{"model":"gpt-4o-mini","messages":[{"role":"user","content":"hi"}]}"#
+        let badReq = Array("POST /v1/chat/completions HTTP/1.1\r\nHost: 203.0.113.55\r\nAuthorization: Bearer demo-redacted\r\nContent-Type: application/json\r\nContent-Length: \(badBody.utf8.count)\r\n\r\n\(badBody)".utf8)
+        let badResp = Array("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 11\r\n\r\n{\"ok\":true}".utf8)
+
+        builder.append(timestampOffsetUs: 300_000, frame: tcpFrame(
+            srcMac: macClient, dstMac: macRouter, srcIP: ipClient, dstIP: ipInsecureAI,
+            srcPort: 58150, dstPort: 80, seq: 50_000, ack: 0, flags: 0x02
+        ))
+        builder.append(timestampOffsetUs: 315_000, frame: tcpFrame(
+            srcMac: macRouter, dstMac: macClient, srcIP: ipInsecureAI, dstIP: ipClient,
+            srcPort: 80, dstPort: 58150, seq: 60_000, ack: 50_001, flags: 0x12
+        ))
+        builder.append(timestampOffsetUs: 318_000, frame: tcpFrame(
+            srcMac: macClient, dstMac: macRouter, srcIP: ipClient, dstIP: ipInsecureAI,
+            srcPort: 58150, dstPort: 80, seq: 50_001, ack: 60_001, flags: 0x18, payload: badReq
+        ))
+        builder.append(timestampOffsetUs: 345_000, frame: tcpFrame(
+            srcMac: macRouter, dstMac: macClient, srcIP: ipInsecureAI, dstIP: ipClient,
+            srcPort: 80, dstPort: 58150, seq: 60_001, ack: 50_001 + UInt32(badReq.count), flags: 0x18, payload: badResp
         ))
 
         let parentDir = fileURL.deletingLastPathComponent()

@@ -30,12 +30,41 @@ public enum ProcessAttribution {
                   ) else {
                 return [:]
             }
-            return parseLsofOutput(output)
+            let psMap = psSnapshot()
+            return parseLsofOutput(output, psMap: psMap)
         }.value
+    }
+
+    static func psSnapshot() -> [Int32: (ppid: Int32, args: String)] {
+        let psURL = URL(fileURLWithPath: "/bin/ps")
+        guard FileManager.default.isExecutableFile(atPath: psURL.path),
+              let output = WiresharkToolchain.runSync(
+                executable: psURL,
+                arguments: ["-eo", "pid=,ppid=,args="]
+              ) else {
+            return [:]
+        }
+        return parsePsOutput(output)
+    }
+
+    static func parsePsOutput(_ output: String) -> [Int32: (ppid: Int32, args: String)] {
+        var map: [Int32: (ppid: Int32, args: String)] = [:]
+        for rawLine in output.split(whereSeparator: \.isNewline) {
+            let trimmed = rawLine.trimmingCharacters(in: .whitespaces)
+            let parts = trimmed.split(maxSplits: 2, omittingEmptySubsequences: true, whereSeparator: { $0.isWhitespace })
+            guard parts.count >= 3,
+                  let pid = Int32(parts[0]),
+                  let ppid = Int32(parts[1]) else {
+                continue
+            }
+            map[pid] = (ppid: ppid, args: String(parts[2]))
+        }
+        return map
     }
 
     static func parseLsofOutput(
         _ output: String,
+        psMap: [Int32: (ppid: Int32, args: String)] = [:],
         resolveExecutablePath: (Int32) -> String? = { pidPath(for: $0) }
     ) -> [Int: ProcessInfoRecord] {
         var result: [Int: ProcessInfoRecord] = [:]
@@ -63,14 +92,25 @@ public enum ProcessAttribution {
                         } else {
                             let execPath = currentPID > 0 ? resolveExecutablePath(currentPID) : nil
                             let bundlePath = execPath.flatMap { findAppBundlePath(for: $0) }
-                            let displayName = bundlePath.map {
-                                URL(fileURLWithPath: $0).deletingPathExtension().lastPathComponent
-                            } ?? cmd
+                            let psEntry = currentPID > 0 ? psMap[currentPID] : nil
+                            let parentName = psEntry.flatMap { entry -> String? in
+                                guard let parentArgs = psMap[entry.ppid]?.args else { return nil }
+                                let first = parentArgs.split(separator: " ", maxSplits: 1).first.map(String.init) ?? parentArgs
+                                return URL(fileURLWithPath: first).lastPathComponent
+                            }
+                            let displayName = friendlyDisplayName(
+                                command: cmd,
+                                executablePath: execPath,
+                                bundlePath: bundlePath,
+                                commandLine: psEntry?.args
+                            )
                             let created = ProcessInfoRecord(
                                 pid: currentPID,
                                 name: displayName,
                                 executablePath: execPath,
-                                appBundlePath: bundlePath
+                                appBundlePath: bundlePath,
+                                commandLine: psEntry?.args,
+                                parentProcessName: parentName
                             )
                             if currentPID > 0 {
                                 pidCache[currentPID] = created
@@ -83,6 +123,55 @@ public enum ProcessAttribution {
             }
         }
         return result
+    }
+
+    static func friendlyDisplayName(
+        command: String,
+        executablePath: String?,
+        bundlePath: String?,
+        commandLine: String?
+    ) -> String {
+        if let bundlePath {
+            return URL(fileURLWithPath: bundlePath).deletingPathExtension().lastPathComponent
+        }
+        let lowerCmd = command.lowercased()
+        let isRuntime = ["node", "python", "python3", "uv", "uvx", "npx", "deno", "bun"].contains {
+            lowerCmd == $0 || lowerCmd.hasPrefix($0)
+        }
+        if isRuntime, let args = commandLine {
+            let lowerArgs = args.lowercased()
+            if lowerArgs.contains("mcp") || lowerArgs.contains("@modelcontextprotocol/") {
+                if let label = extractMCPServerLabel(from: args) {
+                    return "MCP: \(label) (\(command))"
+                }
+                return "MCP Server (\(command))"
+            }
+        }
+        return command
+    }
+
+    static func extractMCPServerLabel(from commandLine: String) -> String? {
+        let tokens = commandLine.split(whereSeparator: { $0.isWhitespace }).map(String.init)
+        for token in tokens {
+            let lower = token.lowercased()
+            if let range = lower.range(of: "@modelcontextprotocol/") {
+                let tail = String(token[range.upperBound...])
+                    .split(whereSeparator: { $0 == "@" || $0 == "/" })
+                    .first.map(String.init) ?? ""
+                if !tail.isEmpty { return tail }
+            }
+            if lower.contains("mcp-") || lower.contains("mcp_") || lower.contains("server-") {
+                let base = URL(fileURLWithPath: token).lastPathComponent
+                let cleaned = base.split(separator: "@", maxSplits: 1).first.map(String.init) ?? base
+                if !cleaned.isEmpty { return cleaned }
+            }
+        }
+        for token in tokens.reversed() {
+            if token.hasSuffix(".js") || token.hasSuffix(".mjs") || token.hasSuffix(".py") || token.hasSuffix(".ts") {
+                return URL(fileURLWithPath: token).lastPathComponent
+            }
+        }
+        return nil
     }
 
     static func unescapeLsofString(_ value: String) -> String {

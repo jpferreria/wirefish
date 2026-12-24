@@ -459,6 +459,122 @@ public enum ActivityDiagramBuilder {
         )
     }
 
+    /// Builds a 3-column diagram (`AI App / Runtime` -> `Local LLM / MCP` -> `External Services / Tools`)
+    /// from an `AITraceReport`, ready for PNG, PDF, or Mermaid export.
+    public static func buildForAITrace(
+        report: AITraceReport,
+        title: String = "AI & MCP Activity Trace",
+        options: DiagramOptions = DiagramOptions(kind: .appFlow, scope: .filteredSession)
+    ) -> DiagramDocument {
+        struct NodeAcc {
+            let label: String
+            let subtitle: String?
+            let role: DiagramParticipantRole
+            let column: Int
+            var packetCount = 0
+            var byteCount = 0
+            var worstHealth: PacketSeverity = .normal
+        }
+
+        var nodeAccs: [String: NodeAcc] = [:]
+        var edges: [DiagramEdge] = []
+        var totalBytes = 0
+        var worstOverall: PacketSeverity = .normal
+
+        for ev in report.events {
+            totalBytes += ev.totalBytes
+            if ev.health > worstOverall { worstOverall = ev.health }
+
+            let actorKey = "actor:\(ev.actorName.lowercased())"
+            let targetLabel = ev.provider == .mcp ? (ev.endpointPath ?? ev.endpointHost) : "\(ev.provider.displayName) (\(ev.endpointHost))"
+            let targetKey = "target:\(targetLabel.lowercased())"
+            let targetCol = ev.isOutboundExternal ? 2 : 1
+            let targetRole: DiagramParticipantRole = ev.provider == .mcp ? .localDevice : (ev.isOutboundExternal ? .external : .localMac)
+
+            var aAcc = nodeAccs[actorKey] ?? NodeAcc(
+                label: ev.actorName,
+                subtitle: "AI Actor",
+                role: ev.provider.isLocalRuntime ? .localMac : .app,
+                column: 0
+            )
+            aAcc.packetCount += max(1, ev.packetNumbers.count)
+            aAcc.byteCount += ev.totalBytes
+            if ev.health > aAcc.worstHealth { aAcc.worstHealth = ev.health }
+            nodeAccs[actorKey] = aAcc
+
+            var tAcc = nodeAccs[targetKey] ?? NodeAcc(
+                label: targetLabel,
+                subtitle: ev.modelName.map { "Model: \($0)" } ?? ev.role.badgeLabel,
+                role: targetRole,
+                column: targetCol
+            )
+            tAcc.packetCount += max(1, ev.packetNumbers.count)
+            tAcc.byteCount += ev.totalBytes
+            if ev.health > tAcc.worstHealth { tAcc.worstHealth = ev.health }
+            nodeAccs[targetKey] = tAcc
+
+            let badge = ev.modelName ?? ev.mcpMethod ?? ev.provider.displayName
+            let issue = ev.isUnexpectedLocalEgress ? "Unexpected Egress" : (ev.toolNames.isEmpty ? nil : ev.toolNames.prefix(2).joined(separator: ", "))
+            edges.append(DiagramEdge(
+                id: "E\(edges.count)",
+                fromID: actorKey,
+                toID: targetKey,
+                protocolBadge: badge,
+                packetCount: max(1, ev.packetNumbers.count),
+                byteCount: ev.totalBytes,
+                health: ev.health,
+                issueSummary: issue,
+                isEncrypted: ev.visibility == .encryptedMetadataOnly,
+                isPlaintextRisk: ev.isUnexpectedLocalEgress
+            ))
+        }
+
+        var keyToID: [String: String] = [:]
+        var nodes: [DiagramNode] = []
+        for (key, acc) in nodeAccs.sorted(by: { $0.value.byteCount > $1.value.byteCount }) {
+            let id = "N\(nodes.count)"
+            keyToID[key] = id
+            nodes.append(DiagramNode(
+                id: id,
+                label: acc.label,
+                subtitle: acc.subtitle,
+                role: acc.role,
+                column: acc.column,
+                packetCount: acc.packetCount,
+                byteCount: acc.byteCount,
+                worstHealth: acc.worstHealth
+            ))
+        }
+
+        let resolvedEdges = edges.compactMap { e -> DiagramEdge? in
+            guard let f = keyToID[e.fromID], let t = keyToID[e.toID] else { return nil }
+            return DiagramEdge(
+                id: e.id, fromID: f, toID: t,
+                protocolBadge: e.protocolBadge,
+                packetCount: e.packetCount,
+                byteCount: e.byteCount,
+                health: e.health,
+                issueSummary: e.issueSummary,
+                isEncrypted: e.isEncrypted,
+                isPlaintextRisk: e.isPlaintextRisk
+            )
+        }
+
+        let sizeText = ByteCountFormatter.string(fromByteCount: Int64(totalBytes), countStyle: .file)
+        let doc = DiagramDocument(
+            kind: .appFlow,
+            scope: .filteredSession,
+            title: title,
+            subtitle: "\(report.events.count) AI/MCP event(s) · \(report.unexpectedLocalEgressCount) unexpected outbound",
+            summaryStats: "\(nodes.count) nodes · \(sizeText)",
+            overallHealth: worstOverall,
+            nodes: nodes,
+            edges: resolvedEdges,
+            isAnonymized: options.anonymizeIPs
+        )
+        return options.anonymizeIPs ? applyConsistentAnonymization(to: doc) : doc
+    }
+
     // MARK: - Sequence Builder
 
     private static func buildSequenceForStory(

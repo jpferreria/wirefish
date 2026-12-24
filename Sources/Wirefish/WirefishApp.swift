@@ -109,6 +109,10 @@ struct WirefishApp: App {
                 Button("Ring Buffer & Auto-Stop…") {
                     appState.showCaptureOptionsSheet = true
                 }
+
+                Button("Local AI Trace Proxy…") {
+                    appState.showAIProxySheet = true
+                }
             }
 
             CommandMenu("Playbooks") {
@@ -135,10 +139,15 @@ struct WirefishApp: App {
                 }
                 .keyboardShortcut("3", modifiers: [.command])
 
+                Button("AI Trace") {
+                    appState.viewMode = .aiTrace
+                }
+                .keyboardShortcut("4", modifiers: [.command])
+
                 Button("Packet List") {
                     appState.viewMode = .packets
                 }
-                .keyboardShortcut("4", modifiers: [.command])
+                .keyboardShortcut("5", modifiers: [.command])
 
                 Divider()
 

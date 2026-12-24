@@ -6,6 +6,7 @@ struct SetupSheetView: View {
     @Bindable var state: AppState
     @Environment(\.dismiss) private var dismiss
     @State private var copiedCommand = false
+    @State private var showManualTerminal = false
 
     private var fixCommand: String {
         if state.binaries.hasChmodBPFInstalled {
@@ -55,28 +56,91 @@ struct SetupSheetView: View {
             .padding(14)
             .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 12))
 
+            if let statusMsg = state.permissionStatusMessage {
+                HStack(spacing: 8) {
+                    Image(systemName: "checkmark.circle.fill")
+                        .foregroundStyle(.green)
+                    Text(statusMsg)
+                        .font(.callout)
+                }
+                .padding(10)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(Color.green.opacity(0.12), in: RoundedRectangle(cornerRadius: 8))
+            }
+
             if !state.binaries.hasCapturePermission {
-                VStack(alignment: .leading, spacing: 8) {
-                    Text("Enable Live Capture in Terminal")
+                VStack(alignment: .leading, spacing: 10) {
+                    Text("Enable Live Capture")
                         .font(.headline)
-                    Text("Run this command in Terminal to grant your user account permission to sniff local packets, then click Re-check:")
+                    Text("Wirefish can grant local packet capture permissions using the standard macOS administrator dialog (Touch ID or password) — no Terminal required.")
                         .font(.callout)
                         .foregroundStyle(.secondary)
 
-                    HStack {
-                        Text(fixCommand)
-                            .font(.system(.caption, design: .monospaced))
-                            .textSelection(.enabled)
-                        Spacer()
-                        Button(copiedCommand ? "Copied!" : "Copy") {
-                            NSPasteboard.general.clearContents()
-                            NSPasteboard.general.setString(fixCommand, forType: .string)
-                            copiedCommand = true
+                    if let err = state.permissionErrorMessage {
+                        HStack(alignment: .top, spacing: 6) {
+                            Image(systemName: "exclamationmark.triangle.fill")
+                                .foregroundStyle(.red)
+                                .padding(.top, 1)
+                            Text(err)
+                                .font(.caption)
+                                .foregroundStyle(.red)
                         }
-                        .controlSize(.small)
+                        .padding(8)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(Color.red.opacity(0.10), in: RoundedRectangle(cornerRadius: 8))
                     }
-                    .padding(10)
-                    .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 8))
+
+                    HStack(spacing: 10) {
+                        Button {
+                            Task { await state.enableLiveCapturePermissions() }
+                        } label: {
+                            HStack(spacing: 6) {
+                                if state.isEnablingCapturePermission {
+                                    ProgressView()
+                                        .controlSize(.small)
+                                } else {
+                                    Image(systemName: "lock.open.fill")
+                                }
+                                Text(state.isEnablingCapturePermission ? "Requesting Permission…" : "Enable Live Capture…")
+                            }
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .disabled(state.isEnablingCapturePermission)
+
+                        if !state.binaries.hasChmodBPFInstalled {
+                            Text("Session access (admin group). Install `wireshark-chmodbpf` below for persistence.")
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+
+                    DisclosureGroup("Or run manually in Terminal", isExpanded: $showManualTerminal) {
+                        VStack(alignment: .leading, spacing: 6) {
+                            HStack {
+                                Text(fixCommand)
+                                    .font(.system(.caption, design: .monospaced))
+                                    .textSelection(.enabled)
+                                Spacer()
+                                Button(copiedCommand ? "Copied!" : "Copy") {
+                                    NSPasteboard.general.clearContents()
+                                    NSPasteboard.general.setString(fixCommand, forType: .string)
+                                    copiedCommand = true
+                                }
+                                .controlSize(.small)
+                            }
+                            .padding(10)
+                            .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 8))
+
+                            if !state.binaries.hasChmodBPFInstalled {
+                                Text("Installing `wireshark-chmodbpf` via Homebrew makes permissions persist across reboots.")
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                        .padding(.top, 6)
+                    }
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
                 }
             }
 
@@ -84,7 +148,7 @@ struct SetupSheetView: View {
                 Button("Re-check Now") {
                     state.refreshEnvironment()
                 }
-                .buttonStyle(.borderedProminent)
+                .buttonStyle(.bordered)
 
                 Spacer()
 

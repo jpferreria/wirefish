@@ -39,6 +39,9 @@ public enum TsharkFieldExtractor {
         static let arpSrcMAC = 32
         static let httpAuthorization = 33
         static let frameComment = 34
+        static let httpContentType = 35
+        static let httpUserAgent = 36
+        static let httpFileData = 37
     }
 
     public static let fields: [String] = [
@@ -76,7 +79,10 @@ public enum TsharkFieldExtractor {
         "arp.src.proto_ipv4",
         "arp.src.hw_mac",
         "http.authorization",
-        "frame.comment"
+        "frame.comment",
+        "http.content_type",
+        "http.user_agent",
+        "http.file_data"
     ]
 
     public static func baseArguments(inputPath: String, tlsKeylogPath: String? = nil) -> [String] {
@@ -191,6 +197,17 @@ public enum TsharkFieldExtractor {
         // Only record presence of an Authorization header; never store raw credentials.
         let hasHTTPAuthorization = !col(Col.httpAuthorization).isEmpty
         let frameComment = optString(Col.frameComment)
+        let httpContentType = optString(Col.httpContentType)
+        let httpUserAgent = optString(Col.httpUserAgent)
+        let rawBodyHex = col(Col.httpFileData)
+        let aiMeta: (model: String?, mcpMethod: String?, toolNames: [String])
+        if !rawBodyHex.isEmpty, let bodyData = AIPayloadParser.decodeTsharkHexBytes(rawBodyHex) {
+            aiMeta = AIPayloadParser.extractMetadata(from: bodyData, uri: httpURI)
+        } else if let uri = httpURI, uri.contains("/models/") {
+            aiMeta = AIPayloadParser.extractMetadata(from: Data(), uri: uri)
+        } else {
+            aiMeta = (nil, nil, [])
+        }
 
         let severity = classifySeverity(
             protocolName: protocolName,
@@ -264,7 +281,12 @@ public enum TsharkFieldExtractor {
             category: category,
             humanSummary: humanSummary,
             streamId: streamId,
-            comment: frameComment
+            comment: frameComment,
+            httpContentType: httpContentType,
+            httpUserAgent: httpUserAgent,
+            aiModelName: aiMeta.model,
+            aiToolNames: aiMeta.toolNames,
+            mcpMethod: aiMeta.mcpMethod
         )
     }
 

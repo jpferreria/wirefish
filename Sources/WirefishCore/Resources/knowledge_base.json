@@ -369,6 +369,26 @@
       "title": "ICMP Message Type",
       "tldr": "`8 = Ping Request`, `0 = Ping Reply`, `3 = Destination Unreachable`, `11 = Time Exceeded`.",
       "details": "Types 3 and 11 help diagnose blocked ports or routing loops."
+    },
+    "mcp": {
+      "title": "MCP (Model Context Protocol)",
+      "tldr": "An open JSON-RPC 2.0 protocol AI apps use to discover and call external tools, resources, and prompts.",
+      "details": "Over localhost HTTP/SSE (`/mcp`, `/sse`), Wirefish can inspect method names like `tools/list` and `tools/call` without exposing secrets."
+    },
+    "ollama": {
+      "title": "Ollama Local AI Runtime",
+      "tldr": "Runs open-weight LLMs locally on your Mac, usually listening on `127.0.0.1:11434`.",
+      "details": "Normal chat stays on localhost (`lo0`). Outbound traffic to `registry.ollama.ai` happens when pulling models; unexpected connections to unknown external hosts should be audited."
+    },
+    "gemini": {
+      "title": "Google Gemini API",
+      "tldr": "Cloud AI API (`generativelanguage.googleapis.com` / Vertex AI) encrypted over HTTPS.",
+      "details": "Wirefish always shows calling app, DNS/TLS host, timing, and bytes; enable the Local AI Trace Proxy or SSLKEYLOGFILE to inspect model & tool-call names."
+    },
+    "ai.tool_call": {
+      "title": "AI Tool / Function Call",
+      "tldr": "When a language model asks an app or MCP server to run a tool (like searching issues or reading weather).",
+      "details": "Wirefish logs the tool name (e.g. `functionCall`, `tool_calls`, `tool_use`, or MCP `tools/call`) while keeping credentials redacted."
     }
   },
   "ports": {
@@ -383,12 +403,15 @@
     "465": { "service": "SMTPS", "summary": "Encrypted outgoing email", "encrypted": true },
     "587": { "service": "SMTP Submission", "summary": "Outgoing email (usually STARTTLS)", "encrypted": true },
     "993": { "service": "IMAPS", "summary": "Encrypted email retrieval", "encrypted": true },
+    "1234": { "service": "LM Studio Local AI", "summary": "Local OpenAI-compatible AI server", "encrypted": false },
     "3306": { "service": "MySQL", "summary": "Database connection", "encrypted": false },
     "5353": { "service": "mDNS (Bonjour)", "summary": "Local Apple/AirPlay/printer discovery", "encrypted": false },
     "5432": { "service": "PostgreSQL", "summary": "Database connection", "encrypted": false },
     "6379": { "service": "Redis", "summary": "In-memory cache / database", "encrypted": false },
     "8000": { "service": "Local Dev Web", "summary": "Common local development server port", "encrypted": false },
     "8080": { "service": "Alt HTTP", "summary": "Alternative unencrypted web/proxy port", "encrypted": false },
-    "8443": { "service": "Alt HTTPS", "summary": "Alternative encrypted web/API port", "encrypted": true }
+    "8443": { "service": "Alt HTTPS", "summary": "Alternative encrypted web/API port", "encrypted": true },
+    "8899": { "service": "Wirefish AI Trace Proxy", "summary": "Loopback-only proxy for AI tool-call inspection", "encrypted": false },
+    "11434": { "service": "Ollama Local AI", "summary": "Local LLM API server (should stay on localhost)", "encrypted": false }
   }
 }

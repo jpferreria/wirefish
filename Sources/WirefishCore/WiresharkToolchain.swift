@@ -16,7 +16,7 @@ public enum WiresharkToolchain {
 
         let version = (tshark ?? sharkd ?? dumpcap).flatMap { readVersion(binaryURL: $0) }
         let hasPermission = FileManager.default.isReadableFile(atPath: "/dev/bpf0")
-        let hasChmodBPF = FileManager.default.fileExists(atPath: "/Library/Application Support/Wireshark/ChmodBPF")
+        let hasChmodBPF = FileManager.default.isExecutableFile(atPath: CapturePermissionManager.chmodBPFScriptPath)
 
         return WiresharkBinaries(
             dumpcapURL: dumpcap,

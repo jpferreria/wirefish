@@ -130,6 +130,7 @@ public enum FilterPreset: String, Sendable, Hashable, CaseIterable, Identifiable
     case errors
     case unencrypted
     case localNetwork
+    case aiAndMCP
 
     public var id: String { rawValue }
 
@@ -141,6 +142,7 @@ public enum FilterPreset: String, Sendable, Hashable, CaseIterable, Identifiable
         case .errors: return "Problems"
         case .unencrypted: return "Unencrypted"
         case .localNetwork: return "Local Devices"
+        case .aiAndMCP: return "AI & MCP"
         }
     }
 
@@ -152,6 +154,7 @@ public enum FilterPreset: String, Sendable, Hashable, CaseIterable, Identifiable
         case .errors: return "exclamationmark.triangle"
         case .unencrypted: return "lock.open"
         case .localNetwork: return "house.and.flag"
+        case .aiAndMCP: return "brain"
         }
     }
 
@@ -163,6 +166,7 @@ public enum FilterPreset: String, Sendable, Hashable, CaseIterable, Identifiable
         case .errors: return "Resets, retries, and lookup failures"
         case .unencrypted: return "Plaintext web traffic without HTTPS"
         case .localNetwork: return "ARP, mDNS, Ping, and router discovery"
+        case .aiAndMCP: return "LLMs (Gemini, OpenAI, Anthropic, Ollama), MCP servers, and AI tools"
         }
     }
 
@@ -174,6 +178,7 @@ public enum FilterPreset: String, Sendable, Hashable, CaseIterable, Identifiable
         case .errors: return "tcp.analysis.retransmission || tcp.flags.reset == 1 || dns.flags.rcode != 0 || http.response.code >= 400"
         case .unencrypted: return "http && !tls"
         case .localNetwork: return "arp || mdns || icmp || icmpv6 || dhcp"
+        case .aiAndMCP: return "tcp.port == 11434 || tcp.port == 1234 || http.request.uri contains \"/mcp\" || http.request.uri contains \"/sse\" || tls.handshake.extensions_server_name contains \"openai\" || tls.handshake.extensions_server_name contains \"anthropic\" || tls.handshake.extensions_server_name contains \"googleapis\" || tls.handshake.extensions_server_name contains \"ollama\""
         }
     }
 
@@ -197,6 +202,8 @@ public enum FilterPreset: String, Sendable, Hashable, CaseIterable, Identifiable
         case .localNetwork:
             let proto = packet.protocolName.uppercased()
             return proto == "ARP" || proto == "MDNS" || proto == "ICMP" || proto == "ICMPV6" || proto == "DHCP" || proto == "SSDP"
+        case .aiAndMCP:
+            return AITrafficAnalyzer.isAIPacket(packet)
         }
     }
 }
@@ -267,18 +274,29 @@ public enum WiresharkFilterHelper {
     }
 }
 
-/// Process metadata resolved from `lsof` + `proc_pidpath` for native macOS app attribution.
+/// Process metadata resolved from `lsof` + `proc_pidpath` + `ps` for native macOS app & MCP attribution.
 public struct ProcessInfoRecord: Sendable, Hashable {
     public let pid: Int32
     public let name: String
     public let executablePath: String?
     public let appBundlePath: String?
+    public let commandLine: String?
+    public let parentProcessName: String?
 
-    public init(pid: Int32, name: String, executablePath: String? = nil, appBundlePath: String? = nil) {
+    public init(
+        pid: Int32,
+        name: String,
+        executablePath: String? = nil,
+        appBundlePath: String? = nil,
+        commandLine: String? = nil,
+        parentProcessName: String? = nil
+    ) {
         self.pid = pid
         self.name = name
         self.executablePath = executablePath
         self.appBundlePath = appBundlePath
+        self.commandLine = commandLine
+        self.parentProcessName = parentProcessName
     }
 }
 
@@ -322,6 +340,12 @@ public struct PacketSummary: Sendable, Hashable, Identifiable {
     public let processPID: Int32?
     public let appBundlePath: String?
     public let comment: String?
+    public let httpContentType: String?
+    public let httpUserAgent: String?
+    public let aiModelName: String?
+    public let aiToolNames: [String]
+    public let mcpMethod: String?
+    public let processCommandLine: String?
 
     public init(
         number: Int,
@@ -360,7 +384,13 @@ public struct PacketSummary: Sendable, Hashable, Identifiable {
         processName: String? = nil,
         processPID: Int32? = nil,
         appBundlePath: String? = nil,
-        comment: String? = nil
+        comment: String? = nil,
+        httpContentType: String? = nil,
+        httpUserAgent: String? = nil,
+        aiModelName: String? = nil,
+        aiToolNames: [String] = [],
+        mcpMethod: String? = nil,
+        processCommandLine: String? = nil
     ) {
         self.number = number
         self.timeRelative = timeRelative
@@ -399,6 +429,12 @@ public struct PacketSummary: Sendable, Hashable, Identifiable {
         self.processPID = processPID
         self.appBundlePath = appBundlePath
         self.comment = comment
+        self.httpContentType = httpContentType
+        self.httpUserAgent = httpUserAgent
+        self.aiModelName = aiModelName
+        self.aiToolNames = aiToolNames
+        self.mcpMethod = mcpMethod
+        self.processCommandLine = processCommandLine
     }
 
     public func withHostnames(
@@ -406,7 +442,8 @@ public struct PacketSummary: Sendable, Hashable, Identifiable {
         resolvedDestination: String,
         processName: String? = nil,
         processPID: Int32? = nil,
-        appBundlePath: String? = nil
+        appBundlePath: String? = nil,
+        processCommandLine: String? = nil
     ) -> PacketSummary {
         PacketSummary(
             number: number,
@@ -445,7 +482,13 @@ public struct PacketSummary: Sendable, Hashable, Identifiable {
             processName: processName ?? self.processName,
             processPID: processPID ?? self.processPID,
             appBundlePath: appBundlePath ?? self.appBundlePath,
-            comment: comment
+            comment: comment,
+            httpContentType: httpContentType,
+            httpUserAgent: httpUserAgent,
+            aiModelName: aiModelName,
+            aiToolNames: aiToolNames,
+            mcpMethod: mcpMethod,
+            processCommandLine: processCommandLine ?? self.processCommandLine
         )
     }
 }
@@ -815,6 +858,9 @@ public enum AlertRuleID: String, Sendable, Hashable, Codable, CaseIterable, Iden
     case suspiciousDNS
     case backgroundUploadSpike
     case externalPlaintextHTTP
+    case localAIRuntimeOutbound
+    case mcpExternalAccess
+    case plaintextAIKey
 
     public var id: String { rawValue }
 
@@ -828,14 +874,17 @@ public enum AlertRuleID: String, Sendable, Hashable, Codable, CaseIterable, Iden
         case .suspiciousDNS: return "Suspicious DNS Pattern"
         case .backgroundUploadSpike: return "Large Background Upload"
         case .externalPlaintextHTTP: return "Unencrypted External HTTP"
+        case .localAIRuntimeOutbound: return "Local AI Runtime Connected Outside"
+        case .mcpExternalAccess: return "MCP Server Contacted External Host"
+        case .plaintextAIKey: return "AI API Key Sent Unencrypted"
         }
     }
 
     public var defaultSeverity: AlertSeverity {
         switch self {
-        case .plaintextCredentials, .arpSpoofing, .portScan, .riskyLegacyPort:
+        case .plaintextCredentials, .arpSpoofing, .portScan, .riskyLegacyPort, .localAIRuntimeOutbound, .plaintextAIKey:
             return .high
-        case .directIPConnection, .suspiciousDNS, .backgroundUploadSpike:
+        case .directIPConnection, .suspiciousDNS, .backgroundUploadSpike, .mcpExternalAccess:
             return .medium
         case .externalPlaintextHTTP:
             return .low
@@ -860,6 +909,12 @@ public enum AlertRuleID: String, Sendable, Hashable, Codable, CaseIterable, Iden
             return "A non-browser app uploaded more than 5 MB to an external host within 30 seconds."
         case .externalPlaintextHTTP:
             return "Regular unencrypted HTTP web traffic to an external host."
+        case .localAIRuntimeOutbound:
+            return "A local AI runtime (Ollama, LM Studio, llama.cpp) contacted an external host outside your Mac."
+        case .mcpExternalAccess:
+            return "A local MCP server process opened an outbound connection to an external service."
+        case .plaintextAIKey:
+            return "An AI API request with an Authorization header or API key parameter was sent over plain HTTP to an external host."
         }
     }
 
@@ -881,6 +936,12 @@ public enum AlertRuleID: String, Sendable, Hashable, Codable, CaseIterable, Iden
             return "Cloud backups (iCloud, Dropbox), Docker pushes, or git/Xcode uploads are normal if you recognize the app."
         case .externalPlaintextHTTP:
             return "OS connectivity checks, package mirrors, or RSS feeds sometimes still fetch over plain HTTP."
+        case .localAIRuntimeOutbound:
+            return "Pulling a new model from registry.ollama.ai or huggingface.co creates outbound downloads (shown at Low severity)."
+        case .mcpExternalAccess:
+            return "Many MCP tools legitimately call APIs like GitHub, Notion, or Google when you invoke them."
+        case .plaintextAIKey:
+            return "Only localhost endpoints (127.0.0.1) should ever use unencrypted HTTP for AI APIs."
         }
     }
 }
