@@ -106,9 +106,8 @@ public actor AITraceProxyServer {
     public static func resolveUpstream(requestTarget: String) -> (provider: AIProvider, upstreamURL: URL, cleanPath: String)? {
         let trimmed = requestTarget.trimmingCharacters(in: .whitespacesAndNewlines)
         guard trimmed.hasPrefix("/"),
-              !trimmed.contains("\r"),
-              !trimmed.contains("\n"),
-              !trimmed.contains("\0") else {
+              !requestTarget.unicodeScalars.contains(where: { $0.value < 0x20 || $0.value == 0x7F }),
+              !trimmed.unicodeScalars.contains(where: { $0.value == 0x20 }) else {
             return nil
         }
 

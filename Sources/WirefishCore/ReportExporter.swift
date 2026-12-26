@@ -199,7 +199,7 @@ public enum ReportExporter {
 
         // 1. Replace IPv6 addresses first (handles compressed forms like ::1, fe80::, ::ffff:10.0.0.1)
         // in forward order of appearance so numbering is deterministic from start to end.
-        if let regex = try? NSRegularExpression(pattern: #"(?i)(?<![0-9a-f:])(?:[0-9a-f]{0,4}:){2,7}(?:[0-9a-f]{0,4}|(?:\d{1,3}\.){3}\d{1,3})(?![0-9a-f:.])"#) {
+        if let regex = try? NSRegularExpression(pattern: #"(?i)(?<![0-9a-f:])(?:[0-9a-f]{0,4}:){2,7}(?:[0-9a-f]{0,4}|(?:\d{1,3}\.){3}\d{1,3})(?![0-9a-f:]|\.\d)"#) {
             let matches = regex.matches(in: output, range: NSRange(output.startIndex..., in: output))
             var replacements: [(Range<String.Index>, String)] = []
             for match in matches {
@@ -231,7 +231,7 @@ public enum ReportExporter {
         }
 
         // 2. Replace valid IPv4 addresses deterministically in forward order using RFC 5737 doc blocks.
-        if let regex = try? NSRegularExpression(pattern: #"(?<![0-9.])(?:\d{1,3}\.){3}\d{1,3}(?![0-9.])"#) {
+        if let regex = try? NSRegularExpression(pattern: #"(?<![0-9.])(?:\d{1,3}\.){3}\d{1,3}(?![0-9]|\.\d)"#) {
             let matches = regex.matches(in: output, range: NSRange(output.startIndex..., in: output))
             var replacements: [(Range<String.Index>, String)] = []
             for match in matches {

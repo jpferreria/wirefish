@@ -190,7 +190,8 @@ final class AppState {
     }
 
     var appSummaries: [AppActivitySummary] {
-        let matchingPresetNumbers = Set(packets.lazy.filter { activePreset.matches($0) }.map(\.number))
+        let preset = activePreset
+        let matchingPresetNumbers = Set(packets.lazy.filter { preset.matches($0) }.map(\.number))
         let q = searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let baseStories = stories.filter { story in
             if let allowed = proFilteredPacketNumbers,
