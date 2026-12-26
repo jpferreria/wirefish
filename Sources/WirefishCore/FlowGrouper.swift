@@ -316,7 +316,7 @@ public struct FlowGrouper: Sendable {
                 narrative = "Queried the DNS phonebook for \(domain)."
             }
             subtitle = "\(packets.count) packet(s) · DNS"
-            displayFilter = "dns.qry.name == \"\(domain)\""
+            displayFilter = "dns.qry.name == \"\(WiresharkFilterHelper.escapeFilterString(domain))\""
         } else if isARPStory {
             title = "Local Network Discovery (ARP)"
             subtitle = "\(packets.count) packet(s) · Local Wi-Fi / LAN"

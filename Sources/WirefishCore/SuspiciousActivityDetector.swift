@@ -56,7 +56,7 @@ public struct SuspiciousActivityDetector: Sendable {
             learnKnownHosts(from: packet)
 
             // Skip trusted apps or hosts
-            if isTrusted(packet: packet, settings: settings) {
+            if isTrusted(packet: packet, localContext: localContext, settings: settings) {
                 continue
             }
 
@@ -72,6 +72,7 @@ public struct SuspiciousActivityDetector: Sendable {
                 let macKey = arpMAC.lowercased()
                 if localContext.isGatewayAddress(ipKey) {
                     if let previousMAC = gatewayMACByIP[ipKey], previousMAC != macKey {
+                        let arpFilter = LocalNetworkContext.isValidIPv4(ipKey) ? "arp.src.proto_ipv4 == \(ipKey)" : "arp"
                         if let emitted = recordAlert(
                             dedupeKey: "arpSpoofing:\(ipKey):\(macKey)",
                             rule: .arpSpoofing,
@@ -80,7 +81,7 @@ public struct SuspiciousActivityDetector: Sendable {
                             summary: "Gateway \(arpIP) switched from \(previousMAC) to \(macKey).",
                             details: "Packet #\(packet.number) claims router IP \(arpIP) belongs to MAC \(macKey), which differs from the previously observed MAC \(previousMAC). This can indicate an ARP spoofing / Wi-Fi interception attempt.",
                             packet: packet,
-                            displayFilter: "arp.src.proto_ipv4 == \(arpIP)",
+                            displayFilter: arpFilter,
                             eventTime: packet.timeRelative,
                             settings: settings
                         ) {
@@ -102,10 +103,11 @@ public struct SuspiciousActivityDetector: Sendable {
                     let isSensitive = packet.hasHTTPAuthorization || isPost || hasSensitiveURI
 
                     if isSensitive && settings.isRuleEnabled(.plaintextCredentials) {
+                        let safeURI = AIPayloadParser.redactQuerySecrets(in: packet.httpURI ?? "/")
                         var reasons: [String] = []
                         if packet.hasHTTPAuthorization { reasons.append("an Authorization header") }
                         if isPost { reasons.append("an HTTP POST body") }
-                        if hasSensitiveURI { reasons.append("a sensitive path (\(packet.httpURI ?? "/"))") }
+                        if hasSensitiveURI { reasons.append("a sensitive path (\(safeURI))") }
                         let hostLabel = packet.httpHost ?? packet.resolvedDestination
                         let keyHost = hostLabel.lowercased()
 
@@ -241,7 +243,7 @@ public struct SuspiciousActivityDetector: Sendable {
                         summary: "DNS name has a \(longestLabel)-character label (possible tunneling).",
                         details: "Packet #\(packet.number) queried `\(query)`. Normal domain labels are short words; labels over \(dnsLongLabelThreshold) characters can indicate DNS tunneling or encoded data.",
                         packet: packet,
-                        displayFilter: "dns.qry.name == \"\(query)\"",
+                        displayFilter: "dns.qry.name == \"\(WiresharkFilterHelper.escapeFilterString(query))\"",
                         eventTime: packet.timeRelative,
                         settings: settings
                     ) {
@@ -378,25 +380,35 @@ public struct SuspiciousActivityDetector: Sendable {
             if settings.isRuleEnabled(.plaintextAIKey),
                proto == "HTTP",
                !isLoopbackAddress(dstNorm),
-               !localContext.isLocalAddress(dstNorm),
-               (packet.hasHTTPAuthorization || (packet.httpURI ?? "").lowercased().contains("key=")),
-               AITrafficAnalyzer.isAIPacket(packet) {
-                let host = packet.httpHost ?? packet.resolvedDestination
-                if let emitted = recordAlert(
-                    dedupeKey: "plaintextAIKey:\(host.lowercased())",
-                    rule: .plaintextAIKey,
-                    severity: .high,
-                    title: "AI API key sent over unencrypted HTTP",
-                    summary: "An AI request with credentials was sent in plaintext to \(host).",
-                    details: "Packet #\(packet.number) sent an Authorization header or API key query parameter over unencrypted HTTP to `\(host)`. Always use HTTPS for external AI APIs and rotate exposed keys.",
-                    packet: packet,
-                    displayFilter: packet.streamId.map { streamFilter(from: $0) } ?? "http",
-                    eventTime: packet.timeRelative,
-                    settings: settings
-                ) {
-                    newlyTriggered.append(emitted)
+               !localContext.isLocalAddress(dstNorm) {
+                let lowerURI = (packet.httpURI ?? "").lowercased()
+                let hasCredential = packet.hasHTTPAuthorization
+                    || lowerURI.contains("key=")
+                    || lowerURI.contains("api_key=")
+                    || lowerURI.contains("apikey=")
+                    || lowerURI.contains("token=")
+                if hasCredential && AITrafficAnalyzer.isAIPacket(packet) {
+                    let host = packet.httpHost ?? packet.resolvedDestination
+                    if let emitted = recordAlert(
+                        dedupeKey: "plaintextAIKey:\(host.lowercased())",
+                        rule: .plaintextAIKey,
+                        severity: .high,
+                        title: "AI API key sent over unencrypted HTTP",
+                        summary: "An AI request with credentials was sent in plaintext to \(host).",
+                        details: "Packet #\(packet.number) sent an Authorization header or API key query parameter over unencrypted HTTP to `\(host)`. Always use HTTPS for external AI APIs and rotate exposed keys.",
+                        packet: packet,
+                        displayFilter: packet.streamId.map { streamFilter(from: $0) } ?? "http",
+                        eventTime: packet.timeRelative,
+                        settings: settings
+                    ) {
+                        newlyTriggered.append(emitted)
+                    }
                 }
             }
+        }
+
+        if let lastTime = packets.last?.timeRelative {
+            pruneState(referenceTime: lastTime)
         }
 
         return (newlyTriggered, currentAlerts())
@@ -410,6 +422,30 @@ public struct SuspiciousActivityDetector: Sendable {
     }
 
     // MARK: - Helpers
+
+    private mutating func pruneState(referenceTime: Double) {
+        if knownHostIPs.count > 10_000 {
+            knownHostIPs = Set(knownHostIPs.prefix(8_000))
+        }
+        if portProbesBySource.count > 256 {
+            portProbesBySource = portProbesBySource.filter {
+                guard let latest = $0.value.last?.time else { return false }
+                return referenceTime - latest <= portScanWindowSeconds
+            }
+        }
+        if nxdomainBySource.count > 256 {
+            nxdomainBySource = nxdomainBySource.filter {
+                guard let latest = $0.value.last?.time else { return false }
+                return referenceTime - latest <= dnsBurstWindowSeconds
+            }
+        }
+        if outboundBytesByKey.count > 256 {
+            outboundBytesByKey = outboundBytesByKey.filter {
+                guard let latest = $0.value.last?.time else { return false }
+                return referenceTime - latest <= uploadWindowSeconds
+            }
+        }
+    }
 
     private mutating func recordAlert(
         dedupeKey: String,
@@ -468,20 +504,41 @@ public struct SuspiciousActivityDetector: Sendable {
         }
     }
 
-    private func isTrusted(packet: PacketSummary, settings: AlertSettings) -> Bool {
+    private func isTrusted(
+        packet: PacketSummary,
+        localContext: LocalNetworkContext,
+        settings: AlertSettings
+    ) -> Bool {
         if let proc = packet.processName, settings.trustedApps.contains(proc) {
             return true
         }
-        let candidates = [
-            packet.source,
-            packet.destination,
-            packet.resolvedSource,
-            packet.resolvedDestination,
-            packet.dnsQuery ?? "",
-            packet.tlsSNI ?? "",
-            packet.httpHost ?? ""
-        ]
-        for host in candidates where !host.isEmpty {
+
+        var candidates: [String] = []
+        if let dns = packet.dnsQuery, !dns.isEmpty { candidates.append(dns) }
+        if let sni = packet.tlsSNI, !sni.isEmpty { candidates.append(sni) }
+        if let host = packet.httpHost, !host.isEmpty { candidates.append(host) }
+
+        let srcNorm = LocalNetworkContext.normalize(packet.source)
+        if !srcNorm.isEmpty && !localContext.isLocalAddress(srcNorm) && !localContext.isGatewayAddress(srcNorm) {
+            candidates.append(packet.source)
+            if !packet.resolvedSource.isEmpty
+                && packet.resolvedSource != "Your Mac"
+                && !packet.resolvedSource.hasPrefix("Your Router") {
+                candidates.append(packet.resolvedSource)
+            }
+        }
+
+        let dstNorm = LocalNetworkContext.normalize(packet.destination)
+        if !dstNorm.isEmpty && !localContext.isLocalAddress(dstNorm) && !localContext.isGatewayAddress(dstNorm) {
+            candidates.append(packet.destination)
+            if !packet.resolvedDestination.isEmpty
+                && packet.resolvedDestination != "Your Mac"
+                && !packet.resolvedDestination.hasPrefix("Your Router") {
+                candidates.append(packet.resolvedDestination)
+            }
+        }
+
+        for host in candidates {
             if settings.trustedHosts.contains(host) || settings.trustedHosts.contains(LocalNetworkContext.normalize(host)) {
                 return true
             }
@@ -498,7 +555,7 @@ public struct SuspiciousActivityDetector: Sendable {
     }
 
     private func isLoopbackAddress(_ ip: String) -> Bool {
-        ip == "127.0.0.1" || ip == "::1"
+        LocalNetworkContext.isLoopbackAddress(ip)
     }
 
     private func isLocalOrPrivate(_ ip: String, context: LocalNetworkContext) -> Bool {
@@ -506,17 +563,6 @@ public struct SuspiciousActivityDetector: Sendable {
     }
 
     private func isPrivateOrLocal(_ ip: String) -> Bool {
-        if ip.hasPrefix("192.168.") || ip.hasPrefix("10.") || ip.hasPrefix("127.") ||
-            ip.hasPrefix("169.254.") || ip.hasPrefix("fe80:") || ip.hasPrefix("fc") ||
-            ip.hasPrefix("fd") || ip == "::1" {
-            return true
-        }
-        if ip.hasPrefix("172.") {
-            let parts = ip.split(separator: ".")
-            if parts.count >= 2, let second = Int(parts[1]), (16...31).contains(second) {
-                return true
-            }
-        }
-        return false
+        LocalNetworkContext.isPrivateOrLocalAddress(ip)
     }
 }

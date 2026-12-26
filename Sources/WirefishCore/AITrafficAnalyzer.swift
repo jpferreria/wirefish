@@ -226,7 +226,11 @@ public enum AIPayloadParser {
         guard let qIndex = uri.firstIndex(of: "?") else { return uri }
         let base = String(uri[..<qIndex])
         let query = String(uri[uri.index(after: qIndex)...])
-        let sensitiveKeys: Set<String> = ["key", "api_key", "apikey", "token", "access_token", "auth", "secret", "password"]
+        let sensitiveKeys: Set<String> = [
+            "key", "api_key", "apikey", "token", "access_token", "auth", "secret", "password",
+            "access_key", "client_secret", "session", "session_id", "jwt", "bearer",
+            "pass", "pwd", "credential", "sig", "signature", "x-api-key", "x-goog-api-key"
+        ]
         let pairs = query.split(separator: "&", omittingEmptySubsequences: false).map { pair -> String in
             let parts = pair.split(separator: "=", maxSplits: 1, omittingEmptySubsequences: false)
             guard parts.count == 2 else { return String(pair) }
@@ -392,47 +396,63 @@ public enum AITrafficAnalyzer {
         "hf.co"
     ]
 
+    private static func normalizeHost(_ rawHost: String) -> String {
+        var host = rawHost.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        while host.hasSuffix(".") {
+            host.removeLast()
+        }
+        return host
+    }
+
+    private static func hostMatchesDomain(_ host: String, domain: String) -> Bool {
+        host == domain || host.hasSuffix("." + domain)
+    }
+
     public static func cloudProvider(forHost rawHost: String) -> AIProvider? {
-        let host = rawHost.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let host = normalizeHost(rawHost)
         guard !host.isEmpty else { return nil }
-        if host.contains("generativelanguage.googleapis.com")
-            || host.contains("aiplatform.googleapis.com")
-            || host.contains("cloudcode-pa.googleapis.com") {
+        if hostMatchesDomain(host, domain: "generativelanguage.googleapis.com")
+            || hostMatchesDomain(host, domain: "aiplatform.googleapis.com")
+            || hostMatchesDomain(host, domain: "cloudcode-pa.googleapis.com") {
             return .gemini
         }
-        if host.contains("api.openai.com")
-            || host.contains("chatgpt.com")
-            || host.contains("openai.azure.com") {
+        if hostMatchesDomain(host, domain: "api.openai.com")
+            || hostMatchesDomain(host, domain: "chatgpt.com")
+            || hostMatchesDomain(host, domain: "openai.azure.com") {
             return .openAI
         }
-        if host.contains("api.anthropic.com") || host.contains("claude.ai") {
+        if hostMatchesDomain(host, domain: "api.anthropic.com")
+            || hostMatchesDomain(host, domain: "claude.ai") {
             return .anthropic
         }
-        if host.contains("registry.ollama.ai") || host.hasSuffix("ollama.com") {
+        if hostMatchesDomain(host, domain: "registry.ollama.ai")
+            || hostMatchesDomain(host, domain: "ollama.com") {
             return .ollama
         }
-        if host.contains("huggingface.co") || host.hasSuffix(".hf.co") || host == "hf.co" {
+        if hostMatchesDomain(host, domain: "huggingface.co")
+            || hostMatchesDomain(host, domain: "hf.co") {
             return .huggingFace
         }
-        if host.contains("api.groq.com") {
+        if hostMatchesDomain(host, domain: "api.groq.com") {
             return .groq
         }
-        if host.contains("api.mistral.ai") {
+        if hostMatchesDomain(host, domain: "api.mistral.ai") {
             return .mistral
         }
-        if host.contains("openrouter.ai") {
+        if hostMatchesDomain(host, domain: "openrouter.ai") {
             return .openRouter
         }
-        if host.contains("api.deepseek.com") {
+        if hostMatchesDomain(host, domain: "api.deepseek.com") {
             return .deepSeek
         }
         return nil
     }
 
     public static func isOfficialModelRegistry(_ rawHost: String) -> Bool {
-        let host = rawHost.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let host = normalizeHost(rawHost)
+        guard !host.isEmpty else { return false }
         return officialRegistries.contains { suffix in
-            host == suffix || host.hasSuffix("." + suffix)
+            hostMatchesDomain(host, domain: suffix)
         }
     }
 
@@ -789,18 +809,8 @@ public enum AITrafficAnalyzer {
     }
 
     private static func isLoopbackOrPrivate(_ ip: String, context: LocalNetworkContext) -> Bool {
-        if ip.isEmpty || ip == "127.0.0.1" || ip == "::1" || ip == "localhost" { return true }
-        if context.isLocalAddress(ip) { return true }
-        if ip.hasPrefix("192.168.") || ip.hasPrefix("10.") || ip.hasPrefix("127.")
-            || ip.hasPrefix("169.254.") || ip.hasPrefix("fe80:") || ip.hasPrefix("fc") || ip.hasPrefix("fd") {
-            return true
-        }
-        if ip.hasPrefix("172.") {
-            let parts = ip.split(separator: ".")
-            if parts.count >= 2, let second = Int(parts[1]), (16...31).contains(second) {
-                return true
-            }
-        }
-        return false
+        let norm = LocalNetworkContext.normalize(ip)
+        guard !norm.isEmpty else { return false }
+        return context.isLocalAddress(norm) || LocalNetworkContext.isPrivateOrLocalAddress(norm)
     }
 }

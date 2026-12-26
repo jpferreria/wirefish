@@ -82,6 +82,10 @@ struct AIDiagnosisSheet: View {
                     Picker("Provider", selection: Binding(
                         get: { state.aiSettings.provider },
                         set: { newKind in
+                            let previous = state.aiSettings.provider
+                            if previous.requiresAPIKey {
+                                state.saveAIKey(apiKeyInput, for: previous)
+                            }
                             state.aiSettings.provider = newKind
                             state.aiSettings.endpointURL = newKind.defaultEndpoint
                             state.aiSettings.modelName = newKind.defaultModel
@@ -112,8 +116,8 @@ struct AIDiagnosisSheet: View {
                         SecureField("API Key (saved in Keychain)", text: $apiKeyInput)
                             .textFieldStyle(.roundedBorder)
                             .frame(width: 220)
-                            .onChange(of: apiKeyInput) { _, newValue in
-                                state.saveAIKey(newValue, for: state.aiSettings.provider)
+                            .onSubmit {
+                                state.saveAIKey(apiKeyInput, for: state.aiSettings.provider)
                             }
                     }
                 }
@@ -240,6 +244,11 @@ struct AIDiagnosisSheet: View {
                 questionText = first
             }
         }
+        .onDisappear {
+            if state.aiSettings.provider.requiresAPIKey {
+                state.saveAIKey(apiKeyInput, for: state.aiSettings.provider)
+            }
+        }
     }
 
     private func send(payload: SanitizedDiagnosisPayload) {
@@ -250,6 +259,9 @@ struct AIDiagnosisSheet: View {
         aiResponse = nil
         copiedAnswer = false
         state.saveAISettings()
+        if state.aiSettings.provider.requiresAPIKey {
+            state.saveAIKey(apiKeyInput, for: state.aiSettings.provider)
+        }
 
         let settings = state.aiSettings
         let key = state.loadAIKey(for: settings.provider)

@@ -108,7 +108,7 @@ struct SetupSheetView: View {
                         .disabled(state.isEnablingCapturePermission)
 
                         if !state.binaries.hasChmodBPFInstalled {
-                            Text("Session access (admin group). Install `wireshark-chmodbpf` below for persistence.")
+                            Text("Session access (current user only). Install `wireshark-chmodbpf` below for persistence.")
                                 .font(.caption2)
                                 .foregroundStyle(.secondary)
                         }

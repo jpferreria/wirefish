@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 
 /// Discovers locally installed Wireshark CLI binaries and macOS network interfaces.
@@ -33,7 +34,13 @@ public enum WiresharkToolchain {
         let fm = FileManager.default
         var dirs = candidateDirs
         if let pathEnv = ProcessInfo.processInfo.environment["PATH"] {
-            dirs.append(contentsOf: pathEnv.split(separator: ":").map(String.init))
+            for rawDir in pathEnv.split(separator: ":") {
+                let dir = String(rawDir)
+                guard !dir.isEmpty, dir.hasPrefix("/"), !isWorldWritableDirectory(dir) else {
+                    continue
+                }
+                dirs.append(dir)
+            }
         }
 
         var seen = Set<String>()
@@ -44,6 +51,13 @@ public enum WiresharkToolchain {
             }
         }
         return nil
+    }
+
+    private static func isWorldWritableDirectory(_ path: String) -> Bool {
+        var st = stat()
+        guard Darwin.lstat(path, &st) == 0 else { return true }
+        let mode = UInt32(st.st_mode)
+        return (mode & UInt32(S_IWOTH)) != 0
     }
 
     public static func listInterfaces(binaries: WiresharkBinaries) -> [NetworkInterface] {
@@ -292,7 +306,25 @@ public enum WiresharkToolchain {
         return map
     }
 
-    static func runSync(executable: URL, arguments: [String]) -> String? {
+    private final class LockedDataBox: @unchecked Sendable {
+        private let lock = NSLock()
+        private var storage = Data()
+
+        func set(_ data: Data) {
+            lock.lock()
+            storage = data
+            lock.unlock()
+        }
+
+        func get() -> Data {
+            lock.lock()
+            defer { lock.unlock() }
+            return storage
+        }
+    }
+
+    /// Runs a subprocess while concurrently draining stdout and stderr pipes to prevent deadlocks.
+    static func runProcess(executable: URL, arguments: [String]) throws -> (stdout: Data, stderr: Data, exitCode: Int32) {
         let process = Process()
         process.executableURL = executable
         process.arguments = arguments
@@ -301,6 +333,40 @@ public enum WiresharkToolchain {
         let stderr = Pipe()
         process.standardOutput = stdout
         process.standardError = stderr
+
+        try process.run()
+
+        let outBox = LockedDataBox()
+        let errBox = LockedDataBox()
+        let outHandle = stdout.fileHandleForReading
+        let errHandle = stderr.fileHandleForReading
+        let group = DispatchGroup()
+
+        group.enter()
+        DispatchQueue.global(qos: .userInitiated).async {
+            outBox.set(outHandle.readDataToEndOfFile())
+            group.leave()
+        }
+
+        group.enter()
+        DispatchQueue.global(qos: .userInitiated).async {
+            errBox.set(errHandle.readDataToEndOfFile())
+            group.leave()
+        }
+
+        group.wait()
+        process.waitUntilExit()
+        return (outBox.get(), errBox.get(), process.terminationStatus)
+    }
+
+    static func runSync(executable: URL, arguments: [String]) -> String? {
+        let process = Process()
+        process.executableURL = executable
+        process.arguments = arguments
+
+        let stdout = Pipe()
+        process.standardOutput = stdout
+        process.standardError = FileHandle.nullDevice
 
         do {
             try process.run()

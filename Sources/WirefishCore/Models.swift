@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 
 /// Paths and capability flags for the locally installed Wireshark binaries.
@@ -222,7 +223,7 @@ public struct LocalNetworkContext: Sendable, Hashable {
 
     public func isLocalAddress(_ ip: String) -> Bool {
         let norm = Self.normalize(ip)
-        return norm == "127.0.0.1" || norm == "::1" || localAddresses.contains(norm)
+        return Self.isLoopbackAddress(norm) || localAddresses.contains(norm)
     }
 
     public func isGatewayAddress(_ ip: String) -> Bool {
@@ -236,6 +237,84 @@ public struct LocalNetworkContext: Sendable, Hashable {
             return String(trimmed[..<pct])
         }
         return trimmed
+    }
+
+    /// Returns `true` when `raw` (with optional IPv6 zone suffix stripped) is a valid IPv4 literal.
+    public static func isValidIPv4(_ raw: String) -> Bool {
+        let norm = normalize(raw)
+        guard !norm.isEmpty else { return false }
+        var addr = in_addr()
+        return norm.withCString { Darwin.inet_pton(AF_INET, $0, &addr) == 1 }
+    }
+
+    /// Returns `true` when `raw` (with optional IPv6 zone suffix stripped) is a valid IPv6 literal.
+    public static func isValidIPv6(_ raw: String) -> Bool {
+        let norm = normalize(raw)
+        guard !norm.isEmpty else { return false }
+        var addr = in6_addr()
+        return norm.withCString { Darwin.inet_pton(AF_INET6, $0, &addr) == 1 }
+    }
+
+    /// Returns `true` for `localhost`, IPv4 `127.0.0.0/8`, IPv6 `::1`, and IPv4-mapped `::ffff:127.0.0.0/8`.
+    public static func isLoopbackAddress(_ raw: String) -> Bool {
+        let norm = normalize(raw)
+        guard !norm.isEmpty else { return false }
+        if norm == "localhost" { return true }
+
+        var v4 = in_addr()
+        if norm.withCString({ Darwin.inet_pton(AF_INET, $0, &v4) == 1 }) {
+            let bytes = withUnsafeBytes(of: v4) { Array($0) }
+            return bytes.count == 4 && bytes[0] == 127
+        }
+
+        var v6 = in6_addr()
+        if norm.withCString({ Darwin.inet_pton(AF_INET6, $0, &v6) == 1 }) {
+            let bytes = withUnsafeBytes(of: v6) { Array($0) }
+            guard bytes.count == 16 else { return false }
+            let isV6Loopback = bytes[0..<15].allSatisfy { $0 == 0 } && bytes[15] == 1
+            let isV4MappedLoopback = bytes[0..<10].allSatisfy { $0 == 0 }
+                && bytes[10] == 0xFF && bytes[11] == 0xFF && bytes[12] == 127
+            return isV6Loopback || isV4MappedLoopback
+        }
+
+        return false
+    }
+
+    /// Returns `true` for `localhost` and RFC 1918 / loopback / link-local / ULA IP addresses.
+    /// Non-IP hostnames (e.g. `fd-exfil.attacker.com`, `fc2.com`) always return `false`.
+    public static func isPrivateOrLocalAddress(_ raw: String) -> Bool {
+        let norm = normalize(raw)
+        guard !norm.isEmpty else { return false }
+        if norm == "localhost" { return true }
+
+        var v4 = in_addr()
+        if norm.withCString({ Darwin.inet_pton(AF_INET, $0, &v4) == 1 }) {
+            let bytes = withUnsafeBytes(of: v4) { Array($0) }
+            return bytes.count == 4 && isPrivateIPv4Bytes(bytes[0], bytes[1])
+        }
+
+        var v6 = in6_addr()
+        if norm.withCString({ Darwin.inet_pton(AF_INET6, $0, &v6) == 1 }) {
+            let bytes = withUnsafeBytes(of: v6) { Array($0) }
+            guard bytes.count == 16 else { return false }
+            let isLoopback = bytes[0..<15].allSatisfy { $0 == 0 } && bytes[15] == 1
+            let isLinkLocal = bytes[0] == 0xFE && (bytes[1] & 0xC0) == 0x80 // fe80::/10
+            let isULA = (bytes[0] & 0xFE) == 0xFC // fc00::/7
+            let isV4MappedPrivate = bytes[0..<10].allSatisfy { $0 == 0 }
+                && bytes[10] == 0xFF && bytes[11] == 0xFF
+                && isPrivateIPv4Bytes(bytes[12], bytes[13])
+            return isLoopback || isLinkLocal || isULA || isV4MappedPrivate
+        }
+
+        return false
+    }
+
+    private static func isPrivateIPv4Bytes(_ b0: UInt8, _ b1: UInt8) -> Bool {
+        b0 == 10
+            || b0 == 127
+            || (b0 == 169 && b1 == 254)
+            || (b0 == 172 && (16...31).contains(b1))
+            || (b0 == 192 && b1 == 168)
     }
 }
 
@@ -259,18 +338,37 @@ public enum WiresharkFilterHelper {
             return "eth.\(direction.rawValue) == \(addr)"
         }
 
-        // IPv6 address
-        if addr.contains(":") {
+        // IPv6 address (validated via inet_pton)
+        if LocalNetworkContext.isValidIPv6(addr) {
             return "ipv6.\(direction.rawValue) == \(addr)"
         }
 
-        // IPv4 address (4 decimal octets 0...255)
-        let dotParts = addr.split(separator: ".", omittingEmptySubsequences: false)
-        if dotParts.count == 4 && dotParts.allSatisfy({ Int($0).map { (0...255).contains($0) } ?? false }) {
+        // IPv4 address (validated via inet_pton)
+        if LocalNetworkContext.isValidIPv4(addr) {
             return "ip.\(direction.rawValue) == \(addr)"
         }
 
         return nil
+    }
+
+    /// Escapes a value for safe interpolation inside a double-quoted Wireshark display filter literal.
+    public static func escapeFilterString(_ value: String) -> String {
+        var escaped = String()
+        escaped.reserveCapacity(value.count)
+        for scalar in value.unicodeScalars {
+            if scalar.value == 0 {
+                continue
+            } else if scalar == "\r" || scalar == "\n" {
+                escaped.append(" ")
+            } else if scalar == "\\" {
+                escaped.append("\\\\")
+            } else if scalar == "\"" {
+                escaped.append("\\\"")
+            } else {
+                escaped.unicodeScalars.append(scalar)
+            }
+        }
+        return escaped
     }
 }
 

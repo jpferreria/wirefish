@@ -110,21 +110,17 @@ public enum TsharkFieldExtractor {
     /// Reads an offline `.pcap` or `.pcapng` file completely using `tshark`.
     public static func extractFile(tsharkURL: URL, fileURL: URL, tlsKeylogPath: String? = nil) async throws -> [PacketSummary] {
         try await Task.detached(priority: .userInitiated) {
-            let process = Process()
-            process.executableURL = tsharkURL
-            process.arguments = baseArguments(inputPath: fileURL.path, tlsKeylogPath: tlsKeylogPath)
+            let result = try WiresharkToolchain.runProcess(
+                executable: tsharkURL,
+                arguments: baseArguments(inputPath: fileURL.path, tlsKeylogPath: tlsKeylogPath)
+            )
+            if result.exitCode != 0 && result.stdout.isEmpty {
+                let errMsg = String(data: result.stderr, encoding: .utf8)?
+                    .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                throw ExportError.tsharkFailed(errMsg.isEmpty ? "tshark exited with status \(result.exitCode)" : errMsg)
+            }
 
-            let stdout = Pipe()
-            let stderr = Pipe()
-            process.standardOutput = stdout
-            process.standardError = stderr
-
-            try process.run()
-            let data = stdout.fileHandleForReading.readDataToEndOfFile()
-            _ = stderr.fileHandleForReading.readDataToEndOfFile()
-            process.waitUntilExit()
-
-            let output = String(data: data, encoding: .utf8) ?? ""
+            let output = String(data: result.stdout, encoding: .utf8) ?? ""
             var packets: [PacketSummary] = []
             for line in output.split(whereSeparator: \.isNewline) {
                 if let summary = parseFieldLine(String(line)) {
@@ -404,7 +400,8 @@ public enum TsharkFieldExtractor {
         }
 
         if let method = httpMethod {
-            let target = (httpHost ?? destination) + (httpURI ?? "")
+            let safeURI = httpURI.map { AIPayloadParser.redactQuerySecrets(in: $0) } ?? ""
+            let target = (httpHost ?? destination) + safeURI
             return "Unencrypted web request: \(method) \(target)"
         }
 

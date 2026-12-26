@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 
 public struct HTTPSInspectionConfig: Sendable, Hashable, Codable {
@@ -41,12 +42,38 @@ public enum HTTPSInspectionHelper {
         ("Firefox", "/Applications/Firefox.app", "Contents/MacOS/firefox", false)
     ]
 
+    private static func isSymlink(atPath path: String) -> Bool {
+        var st = stat()
+        guard Darwin.lstat(path, &st) == 0 else { return false }
+        return (UInt32(st.st_mode) & UInt32(S_IFMT)) == UInt32(S_IFLNK)
+    }
+
+    private static func symlinkError(path: String) -> NSError {
+        NSError(
+            domain: NSPOSIXErrorDomain,
+            code: Int(ELOOP),
+            userInfo: [NSLocalizedDescriptionKey: "Refusing to use symbolic link path: \(path)"]
+        )
+    }
+
     @discardableResult
     public static func ensureKeylogFileExists(at path: String) throws -> URL {
         let url = URL(fileURLWithPath: path)
         let dir = url.deletingLastPathComponent()
         let fm = FileManager.default
-        try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        if isSymlink(atPath: dir.path) {
+            throw symlinkError(path: dir.path)
+        }
+        try fm.createDirectory(
+            at: dir,
+            withIntermediateDirectories: true,
+            attributes: [.posixPermissions: 0o700]
+        )
+        try? fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: dir.path)
+
+        if isSymlink(atPath: url.path) {
+            throw symlinkError(path: url.path)
+        }
         if !fm.fileExists(atPath: url.path) {
             fm.createFile(
                 atPath: url.path,
@@ -62,8 +89,11 @@ public enum HTTPSInspectionHelper {
     public static func clearKeylogFile(at path: String) throws {
         let url = URL(fileURLWithPath: path)
         let fm = FileManager.default
+        if isSymlink(atPath: url.path) {
+            throw symlinkError(path: url.path)
+        }
         if fm.fileExists(atPath: url.path) {
-            try Data("# Wirefish SSLKEYLOGFILE — cleared\n".utf8).write(to: url)
+            try Data("# Wirefish SSLKEYLOGFILE — cleared\n".utf8).write(to: url, options: .atomic)
             try? fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
         }
     }
@@ -92,8 +122,12 @@ public enum HTTPSInspectionHelper {
         }
     }
 
+    private static func shellSingleQuote(_ value: String) -> String {
+        "'" + value.replacingOccurrences(of: "'", with: "'\\''") + "'"
+    }
+
     public static func curlSnippet(keylogPath: String, url: String = "https://httpbin.org/get") -> String {
-        "SSLKEYLOGFILE=\"\(keylogPath)\" curl -i \"\(url)\""
+        "SSLKEYLOGFILE=\(shellSingleQuote(keylogPath)) curl -i \(shellSingleQuote(url))"
     }
 
     public static func launchBrowser(_ browser: InstalledBrowser, keylogPath: String) throws {
@@ -105,21 +139,26 @@ public enum HTTPSInspectionHelper {
         env["SSLKEYLOGFILE"] = keylogPath
         process.environment = env
 
+        let profileDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("WirefishBrowser-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(
+            at: profileDir,
+            withIntermediateDirectories: true,
+            attributes: [.posixPermissions: 0o700]
+        )
+
         if browser.isChromiumBased {
-            let profileDir = FileManager.default.temporaryDirectory
-                .appendingPathComponent("WirefishBrowser-\(UUID().uuidString)", isDirectory: true)
-            try FileManager.default.createDirectory(at: profileDir, withIntermediateDirectories: true)
             process.arguments = [
                 "--user-data-dir=\(profileDir.path)",
                 "--no-first-run",
                 "--no-default-browser-check"
             ]
         } else {
-            process.arguments = ["-no-remote", "-new-instance"]
+            process.arguments = ["-no-remote", "-new-instance", "-profile", profileDir.path]
         }
 
-        process.standardOutput = Pipe()
-        process.standardError = Pipe()
+        process.standardOutput = FileHandle.nullDevice
+        process.standardError = FileHandle.nullDevice
         try process.run()
     }
 }

@@ -17,19 +17,131 @@ public enum CaptureError: Error, LocalizedError, Sendable {
     }
 }
 
+private final class CaptureManagedProcess: @unchecked Sendable {
+    private let lock = NSLock()
+    private var process: Process?
+
+    deinit {
+        terminateAndClear()
+    }
+
+    func set(_ proc: Process) {
+        lock.lock()
+        let previous = process
+        process = proc
+        lock.unlock()
+        if let previous, previous.isRunning {
+            previous.terminate()
+        }
+    }
+
+    func isRunning() -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return process?.isRunning == true
+    }
+
+    func exitStatusIfStopped() -> Int32? {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let process, !process.isRunning else { return nil }
+        return process.terminationStatus
+    }
+
+    func terminateAndClear() {
+        lock.lock()
+        let proc = process
+        process = nil
+        lock.unlock()
+        if let proc, proc.isRunning {
+            proc.terminate()
+        }
+    }
+}
+
+private final class AtomicFlag: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value: Bool
+
+    init(_ initial: Bool = false) {
+        self.value = initial
+    }
+
+    func get() -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return value
+    }
+
+    func set(_ newValue: Bool) {
+        lock.lock()
+        value = newValue
+        lock.unlock()
+    }
+}
+
+private final class StderrTailBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private let maxBytes = 2048
+    private var buffer = Data()
+
+    func append(_ chunk: Data) {
+        guard !chunk.isEmpty else { return }
+        lock.lock()
+        buffer.append(chunk)
+        if buffer.count > maxBytes {
+            buffer.removeFirst(buffer.count - maxBytes)
+        }
+        lock.unlock()
+    }
+
+    func get() -> Data {
+        lock.lock()
+        defer { lock.unlock() }
+        return buffer
+    }
+}
+
+private final class FlushSignal: @unchecked Sendable {
+    private let semaphore = DispatchSemaphore(value: 0)
+    private let lock = NSLock()
+    private var signaled = false
+
+    func signal() {
+        lock.lock()
+        let shouldSignal = !signaled
+        signaled = true
+        lock.unlock()
+        if shouldSignal {
+            semaphore.signal()
+        }
+    }
+
+    func wait(timeoutMs: Int) {
+        _ = semaphore.wait(timeout: .now() + .milliseconds(timeoutMs))
+    }
+}
+
 /// Manages live captures (`dumpcap` -> temp `.pcapng` + `tshark` live stream)
 /// and offline `.pcap`/`.pcapng` loading.
 public actor LiveCaptureManager {
-    private var dumpcapProcess: Process?
-    private var tsharkProcess: Process?
-    private var feedTask: Task<Void, Never>?
-    private var readTask: Task<Void, Never>?
+    private let dumpcapManaged = CaptureManagedProcess()
+    private let tsharkManaged = CaptureManagedProcess()
+    private let ioQueue = DispatchQueue(label: "dev.wirefish.capture.io", qos: .userInitiated, attributes: .concurrent)
+    private var stoppingFlag = AtomicFlag(false)
+    private var feedFlushSignal: FlushSignal?
     private var currentCaptureURL: URL?
 
     public init() {}
 
+    /// Synchronously terminates active capture child processes (safe to call during app termination).
+    public nonisolated func terminateImmediately() {
+        dumpcapManaged.terminateAndClear()
+        tsharkManaged.terminateAndClear()
+    }
+
     public func isCapturing() -> Bool {
-        dumpcapProcess?.isRunning == true
+        dumpcapManaged.isRunning()
     }
 
     public func currentFileURL() -> URL? {
@@ -74,10 +186,17 @@ public actor LiveCaptureManager {
 
         stopCurrentProcessesOnly()
 
-        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("WirefishCaptures", isDirectory: true)
-        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
-        let captureURL = tempDir.appendingPathComponent("capture-\(Int(Date().timeIntervalSince1970)).pcapng")
-        FileManager.default.createFile(atPath: captureURL.path, contents: nil)
+        let fm = FileManager.default
+        let tempDir = fm.temporaryDirectory.appendingPathComponent("WirefishCaptures", isDirectory: true)
+        try fm.createDirectory(
+            at: tempDir,
+            withIntermediateDirectories: true,
+            attributes: [.posixPermissions: 0o700]
+        )
+        try? fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: tempDir.path)
+
+        let captureURL = tempDir.appendingPathComponent("capture-\(Int(Date().timeIntervalSince1970))-\(UUID().uuidString.prefix(8)).pcapng")
+        fm.createFile(atPath: captureURL.path, contents: nil, attributes: [.posixPermissions: 0o600])
         self.currentCaptureURL = captureURL
 
         let fileHandle = try FileHandle(forWritingTo: captureURL)
@@ -116,24 +235,47 @@ public actor LiveCaptureManager {
             throw CaptureError.failedToStart(error.localizedDescription)
         }
 
-        self.dumpcapProcess = dumpcap
-        self.tsharkProcess = tshark
+        let stopFlag = AtomicFlag(false)
+        self.stoppingFlag = stopFlag
+        dumpcapManaged.set(dumpcap)
+        tsharkManaged.set(tshark)
 
-        // Drain stderr pipes asynchronously to prevent blocking.
-        Task.detached(priority: .utility) {
-            _ = dumpcapErr.fileHandleForReading.readDataToEndOfFile()
-        }
-        Task.detached(priority: .utility) {
-            _ = tsharkErr.fileHandleForReading.readDataToEndOfFile()
+        let dumpcapErrBox = StderrTailBox()
+        let dumpcapErrDone = FlushSignal()
+        let dumpcapErrHandle = dumpcapErr.fileHandleForReading
+        ioQueue.async {
+            defer { dumpcapErrDone.signal() }
+            while true {
+                let chunk = dumpcapErrHandle.availableData
+                if chunk.isEmpty { break }
+                dumpcapErrBox.append(chunk)
+            }
         }
 
-        // Tee dumpcap stdout -> temp capture file (respecting disk cap) + tshark stdin.
+        let tsharkErrHandle = tsharkErr.fileHandleForReading
+        ioQueue.async {
+            while true {
+                let chunk = tsharkErrHandle.availableData
+                if chunk.isEmpty { break }
+            }
+        }
+
+        // Tee dumpcap stdout -> temp capture file (respecting disk cap) + tshark stdin on DispatchQueue.
         let dumpRead = dumpcapOut.fileHandleForReading
         let tsharkWrite = tsharkIn.fileHandleForWriting
         let maxBytes: Int64 = maxCaptureFileMB > 0 ? Int64(maxCaptureFileMB) * 1_048_576 : 0
-        feedTask = Task.detached(priority: .userInitiated) {
+        let flushSignal = FlushSignal()
+        self.feedFlushSignal = flushSignal
+
+        ioQueue.async {
+            defer {
+                try? fileHandle.synchronize()
+                try? fileHandle.close()
+                try? tsharkWrite.close()
+                flushSignal.signal()
+            }
             var writtenBytes: Int64 = 0
-            while !Task.isCancelled {
+            while !stopFlag.get() {
                 let chunk = dumpRead.availableData
                 if chunk.isEmpty {
                     break
@@ -144,19 +286,22 @@ public actor LiveCaptureManager {
                 }
                 try? tsharkWrite.write(contentsOf: chunk)
             }
-            try? fileHandle.synchronize()
-            try? fileHandle.close()
-            try? tsharkWrite.close()
         }
 
+        let dumpcapRef = dumpcapManaged
+        let queue = ioQueue
         let stream = AsyncThrowingStream<[PacketSummary], Error> { continuation in
-            let readTask = Task.detached(priority: .userInitiated) {
+            continuation.onTermination = { _ in
+                stopFlag.set(true)
+            }
+            queue.async {
                 var batch: [PacketSummary] = []
                 var lastFlush = Date()
                 var buffer = Data()
+                var emittedAny = false
                 let outHandle = tsharkOut.fileHandleForReading
 
-                while !Task.isCancelled {
+                while !stopFlag.get() {
                     let chunk = outHandle.availableData
                     if chunk.isEmpty {
                         break
@@ -173,6 +318,7 @@ public actor LiveCaptureManager {
                     let now = Date()
                     if batch.count >= 25 || now.timeIntervalSince(lastFlush) >= 0.12 {
                         if !batch.isEmpty {
+                            emittedAny = true
                             continuation.yield(batch)
                             batch.removeAll(keepingCapacity: true)
                         }
@@ -185,41 +331,45 @@ public actor LiveCaptureManager {
                     batch.append(packet)
                 }
                 if !batch.isEmpty {
+                    emittedAny = true
                     continuation.yield(batch)
+                }
+                if !stopFlag.get() && !emittedAny,
+                   let exitStatus = dumpcapRef.exitStatusIfStopped(),
+                   exitStatus != 0 {
+                    dumpcapErrDone.wait(timeoutMs: 50)
+                    let errText = String(data: dumpcapErrBox.get(), encoding: .utf8)?
+                        .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                    let reason = errText.isEmpty ? "dumpcap exited with status \(exitStatus)." : errText
+                    continuation.finish(throwing: CaptureError.failedToStart(reason))
+                    return
                 }
                 continuation.finish()
             }
-            Task { self.setReadTask(readTask) }
         }
 
         return (captureURL, stream)
     }
 
     public func stopLiveCapture() async -> URL? {
+        let signal = feedFlushSignal
+        feedFlushSignal = nil
         stopCurrentProcessesOnly()
-        // Wait briefly for the tee task to flush remaining buffered packets.
-        try? await Task.sleep(for: .milliseconds(150))
+        if let signal {
+            let queue = ioQueue
+            await withCheckedContinuation { cont in
+                queue.async {
+                    signal.wait(timeoutMs: 500)
+                    cont.resume()
+                }
+            }
+        }
         return currentCaptureURL
     }
 
-    private func setReadTask(_ task: Task<Void, Never>) {
-        self.readTask = task
-    }
-
     private func stopCurrentProcessesOnly() {
-        if let dumpcapProcess, dumpcapProcess.isRunning {
-            dumpcapProcess.terminate()
-        }
-        dumpcapProcess = nil
-
-        if let tsharkProcess, tsharkProcess.isRunning {
-            tsharkProcess.terminate()
-        }
-        tsharkProcess = nil
-
-        feedTask?.cancel()
-        feedTask = nil
-        readTask?.cancel()
-        readTask = nil
+        stoppingFlag.set(true)
+        dumpcapManaged.terminateAndClear()
+        tsharkManaged.terminateAndClear()
     }
 }

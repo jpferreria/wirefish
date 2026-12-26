@@ -27,10 +27,20 @@ public enum ReportExporter {
         let trimmedFilter = displayFilter?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         try await Task.detached(priority: .userInitiated) {
             let fm = FileManager.default
+            let destDir = destinationURL.deletingLastPathComponent()
+
+            func replaceAtomically(from tempURL: URL) throws {
+                if fm.fileExists(atPath: destinationURL.path) {
+                    _ = try fm.replaceItemAt(destinationURL, withItemAt: tempURL)
+                } else {
+                    try fm.moveItem(at: tempURL, to: destinationURL)
+                }
+            }
+
             if trimmedFilter.isEmpty {
                 let nonEmptyComments = comments.filter { !$0.value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
                 if !nonEmptyComments.isEmpty, let editcapURL {
-                    let tempOut = fm.temporaryDirectory.appendingPathComponent("wirefish-comments-\(UUID().uuidString).pcapng")
+                    let tempOut = destDir.appendingPathComponent(".wirefish-tmp-\(UUID().uuidString).pcapng")
                     defer { try? fm.removeItem(at: tempOut) }
 
                     var args = ["-F", "pcapng", "--preserve-packet-comments"]
@@ -45,7 +55,7 @@ public enum ReportExporter {
                     process.executableURL = editcapURL
                     process.arguments = args
                     let stderr = Pipe()
-                    process.standardOutput = Pipe()
+                    process.standardOutput = FileHandle.nullDevice
                     process.standardError = stderr
                     try process.run()
                     let errData = stderr.fileHandleForReading.readDataToEndOfFile()
@@ -55,33 +65,33 @@ public enum ReportExporter {
                         let msg = String(data: errData, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines)
                         throw ExportError.tsharkFailed(msg?.isEmpty == false ? msg! : "editcap exited with status \(process.terminationStatus)")
                     }
-                    if fm.fileExists(atPath: destinationURL.path) {
-                        try fm.removeItem(at: destinationURL)
-                    }
-                    try fm.moveItem(at: tempOut, to: destinationURL)
+                    try replaceAtomically(from: tempOut)
                     return
                 }
 
                 if sourceURL.standardizedFileURL == destinationURL.standardizedFileURL {
                     return
                 }
-                if fm.fileExists(atPath: destinationURL.path) {
-                    try fm.removeItem(at: destinationURL)
-                }
-                try fm.copyItem(at: sourceURL, to: destinationURL)
+                let tempOut = destDir.appendingPathComponent(".wirefish-tmp-\(UUID().uuidString).pcapng")
+                defer { try? fm.removeItem(at: tempOut) }
+                try fm.copyItem(at: sourceURL, to: tempOut)
+                try replaceAtomically(from: tempOut)
                 return
             }
+
+            let tempOut = destDir.appendingPathComponent(".wirefish-tmp-\(UUID().uuidString).pcapng")
+            defer { try? fm.removeItem(at: tempOut) }
 
             let process = Process()
             process.executableURL = tsharkURL
             process.arguments = [
                 "-r", sourceURL.path,
                 "-Y", trimmedFilter,
-                "-w", destinationURL.path,
+                "-w", tempOut.path,
                 "-F", "pcapng"
             ]
             let stderr = Pipe()
-            process.standardOutput = Pipe()
+            process.standardOutput = FileHandle.nullDevice
             process.standardError = stderr
             try process.run()
             let errData = stderr.fileHandleForReading.readDataToEndOfFile()
@@ -91,6 +101,7 @@ public enum ReportExporter {
                 let msg = String(data: errData, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines)
                 throw ExportError.tsharkFailed(msg?.isEmpty == false ? msg! : "tshark exited with status \(process.terminationStatus)")
             }
+            try replaceAtomically(from: tempOut)
         }.value
     }
 
@@ -108,6 +119,7 @@ public enum ReportExporter {
             .filter { story.packetNumbers.contains($0.number) }
             .sorted { $0.number < $1.number }
 
+        var reportRedactions: [String] = []
         let sizeText = ByteCountFormatter.string(fromByteCount: Int64(story.totalBytes), countStyle: .file)
         var lines: [String] = []
         lines.append("# Wirefish Incident Report: \(story.title)")
@@ -137,7 +149,7 @@ public enum ReportExporter {
         lines.append("- **Wireshark Filter:** `\(story.displayFilter)`")
         lines.append("")
         lines.append("## Plain-English Summary")
-        lines.append(story.plainEnglishNarrative)
+        lines.append(AIRedactionBuilder.redactSensitiveText(story.plainEnglishNarrative, redactions: &reportRedactions))
         lines.append("")
         lines.append("## Diagnosis")
         lines.append(explanation.contextualDetails)
@@ -148,7 +160,8 @@ public enum ReportExporter {
             lines.append("|---|------|-----------|----------|---------|")
             for pkt in storyPackets.prefix(25) {
                 let timeStr = String(format: "%.3fs", pkt.timeRelative)
-                let summary = pkt.humanSummary.replacingOccurrences(of: "|", with: "\\|")
+                let scrubbed = AIRedactionBuilder.redactSensitiveText(pkt.humanSummary, redactions: &reportRedactions)
+                let summary = scrubbed.replacingOccurrences(of: "|", with: "\\|")
                 lines.append("| \(pkt.number) | \(timeStr) | \(pkt.resolvedSource) → \(pkt.resolvedDestination) | \(pkt.protocolName) | \(summary) |")
             }
         }
@@ -184,40 +197,23 @@ public enum ReportExporter {
         var nextV4 = 1
         var nextV6 = 1
 
-        // Replace IPv4 addresses deterministically using RFC 5737 (192.0.2.x)
-        if let regex = try? NSRegularExpression(pattern: #"\b(?:\d{1,3}\.){3}\d{1,3}\b"#) {
+        // 1. Replace IPv6 addresses first (handles compressed forms like ::1, fe80::, ::ffff:10.0.0.1)
+        // in forward order of appearance so numbering is deterministic from start to end.
+        if let regex = try? NSRegularExpression(pattern: #"(?i)(?<![0-9a-f:])(?:[0-9a-f]{0,4}:){2,7}(?:[0-9a-f]{0,4}|(?:\d{1,3}\.){3}\d{1,3})(?![0-9a-f:.])"#) {
             let matches = regex.matches(in: output, range: NSRange(output.startIndex..., in: output))
-            for match in matches.reversed() {
-                guard let range = Range(match.range, in: output) else { continue }
-                let ip = String(output[range])
-                if ip.hasPrefix("192.0.2.") { continue }
-                let replacement: String
-                if let existing = ipv4Map[ip] {
-                    replacement = existing
-                } else {
-                    let created = "192.0.2.\(min(254, nextV4))"
-                    nextV4 += 1
-                    ipv4Map[ip] = created
-                    replacement = created
-                }
-                output.replaceSubrange(range, with: replacement)
-            }
-        }
-
-        // Replace IPv6 addresses deterministically using RFC 3849 (2001:db8::x)
-        if let regex = try? NSRegularExpression(pattern: #"(?i)\b(?:[0-9a-f]{0,4}:){2,7}[0-9a-f]{0,4}\b"#) {
-            let matches = regex.matches(in: output, range: NSRange(output.startIndex..., in: output))
-            for match in matches.reversed() {
+            var replacements: [(Range<String.Index>, String)] = []
+            for match in matches {
                 guard let range = Range(match.range, in: output) else { continue }
                 let ip = String(output[range])
                 let lower = ip.lowercased()
                 if lower.hasPrefix("2001:db8::") || ip == "::" || !ip.contains(":") { continue }
-                // Skip time-like tokens or MAC addresses (6 colon-separated 2-char hex pairs)
+                // Skip MAC addresses (6 colon-separated 2-char hex pairs)
                 let colons = ip.filter { $0 == ":" }.count
                 let segments = ip.split(separator: ":")
                 if colons == 5 && segments.count == 6 && segments.allSatisfy({ $0.count == 2 }) {
                     continue
                 }
+                guard LocalNetworkContext.isValidIPv6(ip) else { continue }
                 let replacement: String
                 if let existing = ipv6Map[lower] {
                     replacement = existing
@@ -227,6 +223,41 @@ public enum ReportExporter {
                     ipv6Map[lower] = created
                     replacement = created
                 }
+                replacements.append((range, replacement))
+            }
+            for (range, replacement) in replacements.reversed() {
+                output.replaceSubrange(range, with: replacement)
+            }
+        }
+
+        // 2. Replace valid IPv4 addresses deterministically in forward order using RFC 5737 doc blocks.
+        if let regex = try? NSRegularExpression(pattern: #"(?<![0-9.])(?:\d{1,3}\.){3}\d{1,3}(?![0-9.])"#) {
+            let matches = regex.matches(in: output, range: NSRange(output.startIndex..., in: output))
+            var replacements: [(Range<String.Index>, String)] = []
+            for match in matches {
+                guard let range = Range(match.range, in: output) else { continue }
+                let ip = String(output[range])
+                if ip.hasPrefix("192.0.2.") { continue }
+                guard LocalNetworkContext.isValidIPv4(ip) else { continue }
+                let replacement: String
+                if let existing = ipv4Map[ip] {
+                    replacement = existing
+                } else {
+                    let created: String
+                    if nextV4 <= 254 {
+                        created = "192.0.2.\(nextV4)"
+                    } else if nextV4 <= 508 {
+                        created = "198.51.100.\(nextV4 - 254)"
+                    } else {
+                        created = "203.0.113.\(min(254, nextV4 - 508))"
+                    }
+                    nextV4 += 1
+                    ipv4Map[ip] = created
+                    replacement = created
+                }
+                replacements.append((range, replacement))
+            }
+            for (range, replacement) in replacements.reversed() {
                 output.replaceSubrange(range, with: replacement)
             }
         }

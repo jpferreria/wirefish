@@ -728,7 +728,9 @@ struct WirefishCoreTests {
         let geminiReq = try AIExplanationService.buildURLRequest(
             settings: geminiSettings, apiKey: "test-key", payload: samplePayload, question: "Why fail?"
         )
-        #expect(geminiReq.url?.absoluteString.contains("generateContent?key=test-key") == true)
+        #expect(geminiReq.url?.query == nil)
+        #expect(geminiReq.url?.absoluteString.hasSuffix("/gemini-2.5-flash:generateContent") == true)
+        #expect(geminiReq.value(forHTTPHeaderField: "x-goog-api-key") == "test-key")
         let geminiData = Data(#"{"candidates":[{"content":{"parts":[{"text":"Server returned TCP RST."}]}}]}"#.utf8)
         let geminiText = try AIExplanationService.parseResponseText(data: geminiData, provider: .gemini)
         #expect(geminiText == "Server returned TCP RST.")
@@ -1204,10 +1206,12 @@ struct WirefishCoreTests {
     }
 
     @Test("CapturePermissionManager builds safe privileged shell commands and AppleScript prompts")
-    func testCapturePermissionManagerCommandAndAppleScriptGeneration() {
+    func testCapturePermissionManagerCommandAndAppleScriptGeneration() throws {
         #expect(CapturePermissionManager.isValidUnixUsername("jerry"))
         #expect(CapturePermissionManager.isValidUnixUsername("john.doe-1_2"))
         #expect(!CapturePermissionManager.isValidUnixUsername(""))
+        #expect(!CapturePermissionManager.isValidUnixUsername("-admin"))
+        #expect(!CapturePermissionManager.isValidUnixUsername(".hidden"))
         #expect(!CapturePermissionManager.isValidUnixUsername("a; rm -rf /"))
         #expect(!CapturePermissionManager.isValidUnixUsername("user name"))
         #expect(!CapturePermissionManager.isValidUnixUsername("$(whoami)"))
@@ -1218,8 +1222,8 @@ struct WirefishCoreTests {
             currentUsername: "jerry"
         )
         let hasScript = chmodCmd.contains("ChmodBPF")
-        let hasDsedit = chmodCmd.contains("dseditgroup") && chmodCmd.contains("'jerry'")
-        let hasBootstrap = chmodCmd.contains("launchctl bootstrap system")
+        let hasDsedit = chmodCmd.contains("/usr/sbin/dseditgroup") && chmodCmd.contains("'jerry'")
+        let hasBootstrap = chmodCmd.contains("/bin/launchctl bootstrap system")
         #expect(hasScript)
         #expect(hasDsedit)
         #expect(hasBootstrap)
@@ -1236,18 +1240,41 @@ struct WirefishCoreTests {
             hasLaunchDaemonPlist: false,
             currentUsername: "jerry"
         )
-        #expect(fallbackCmd == "chgrp admin /dev/bpf* && chmod g+rw /dev/bpf*")
+        #expect(fallbackCmd == "/usr/sbin/chown 'jerry' /dev/bpf* && /bin/chmod 0600 /dev/bpf*")
+
+        let fallbackNilCmd = CapturePermissionManager.buildPrivilegedShellCommand(
+            hasChmodBPF: false,
+            hasLaunchDaemonPlist: false,
+            currentUsername: nil
+        )
+        #expect(fallbackNilCmd == "/usr/bin/chgrp admin /dev/bpf* && /bin/chmod 0640 /dev/bpf*")
 
         let script = CapturePermissionManager.buildAppleScript(
-            shellCommand: "echo \"hello\"",
-            prompt: "Allow \"Wirefish\"?"
+            shellCommand: "echo \"hello\"\nwhoami",
+            prompt: "Allow \"Wirefish\"?\r\nNext"
         )
-        let hasEscapedCmd = script.contains("echo \\\"hello\\\"")
-        let hasEscapedPrompt = script.contains("Allow \\\"Wirefish\\\"?")
+        let hasEscapedCmd = script.contains("echo \\\"hello\\\" whoami")
+        let hasEscapedPrompt = script.contains("Allow \\\"Wirefish\\\"?  Next")
+        let hasNoRawNewline = !script.contains("\n") && !script.contains("\r")
         let hasAdmin = script.contains("with administrator privileges")
         #expect(hasEscapedCmd)
         #expect(hasEscapedPrompt)
+        #expect(hasNoRawNewline)
         #expect(hasAdmin)
+
+        let tmpDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("wirefish-perm-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmpDir) }
+        let tmpFile = tmpDir.appendingPathComponent("script.sh")
+        FileManager.default.createFile(atPath: tmpFile.path, contents: Data("#!/bin/sh\n".utf8))
+        let tmpLink = tmpDir.appendingPathComponent("link.sh")
+        try FileManager.default.createSymbolicLink(at: tmpLink, withDestinationURL: tmpFile)
+        #expect(!CapturePermissionManager.verifyRootOwnedRegularFile(atPath: tmpLink.path))
+        #expect(!CapturePermissionManager.verifyRootOwnedRegularFile(atPath: "relative/path"))
+        if NSUserName() != "root" {
+            #expect(!CapturePermissionManager.verifyRootOwnedRegularFile(atPath: tmpFile.path))
+        }
 
         #expect(CapturePermissionManager.isCancellationError(exitCode: 1, stderr: "execution error: User canceled. (-128)"))
         #expect(!CapturePermissionManager.isCancellationError(exitCode: 1, stderr: "Permission denied"))
@@ -1373,5 +1400,179 @@ struct WirefishCoreTests {
         #expect(port > 0)
         await proxy.stop()
         #expect(await proxy.currentPort() == 0)
+    }
+
+    @Test("AIRedactionBuilder omits non-HTTP/body chunks and AIExplanationService enforces HTTPS and model validation")
+    func testAIRedactionAndEndpointHardening() {
+        var redactions: [String] = []
+        let bodyChunk = AIRedactionBuilder.scrubStreamChunk("password=supersecret\nusername=admin", redactions: &redactions)
+        #expect(!bodyChunk.contains("supersecret"))
+        #expect(bodyChunk.contains("body payload omitted"))
+
+        let httpHeaders = "POST /v1/messages HTTP/1.1\r\nHost: api.example.com\r\nx-goog-api-key: gsec123\r\nx-auth-token: tok456\r\nX-Custom: ok\r\n\r\nsecretbody=1"
+        let scrubbedHTTP = AIRedactionBuilder.scrubStreamChunk(httpHeaders, redactions: &redactions)
+        #expect(!scrubbedHTTP.contains("gsec123"))
+        #expect(!scrubbedHTTP.contains("tok456"))
+        #expect(!scrubbedHTTP.contains("secretbody=1"))
+        #expect(scrubbedHTTP.contains("X-Custom: ok"))
+
+        let scrubbedText = AIRedactionBuilder.redactSensitiveText(
+            "Bearer abcdef123456 https://alice:hunter2@example.com sk-1234567890abcdef AIzaSy1234567890abcdefghij",
+            redactions: &redactions
+        )
+        #expect(!scrubbedText.contains("abcdef123456"))
+        #expect(!scrubbedText.contains("hunter2"))
+        #expect(!scrubbedText.contains("sk-1234567890abcdef"))
+        #expect(!scrubbedText.contains("AIzaSy1234567890abcdefghij"))
+
+        let samplePayload = SanitizedDiagnosisPayload(
+            title: "Test", jsonPreview: "{}", redactionsApplied: [], suggestedQuestions: []
+        )
+        let insecureOpenAI = AISettings(
+            provider: .openAICompatible,
+            endpointURL: "http://api.example.com/v1/chat/completions",
+            modelName: "gpt-4o-mini"
+        )
+        #expect(throws: AIError.self) {
+            _ = try AIExplanationService.buildURLRequest(
+                settings: insecureOpenAI, apiKey: "sk-test", payload: samplePayload, question: "Explain"
+            )
+        }
+
+        let traversalGemini = AISettings(
+            provider: .gemini,
+            endpointURL: "https://generativelanguage.googleapis.com/v1beta/models",
+            modelName: "../../evil"
+        )
+        #expect(throws: AIError.self) {
+            _ = try AIExplanationService.buildURLRequest(
+                settings: traversalGemini, apiKey: "key-test", payload: samplePayload, question: "Explain"
+            )
+        }
+    }
+
+    @Test("AITrafficAnalyzer catches fc/fd external hostnames and rejects spoofed AI domains")
+    func testWatchdogFcFdAndSpoofedDomains() {
+        #expect(!LocalNetworkContext.isPrivateOrLocalAddress("fd-exfil.attacker.com"))
+        #expect(!LocalNetworkContext.isPrivateOrLocalAddress("fc2.com"))
+        #expect(LocalNetworkContext.isPrivateOrLocalAddress("fd00::1"))
+        #expect(LocalNetworkContext.isPrivateOrLocalAddress("fe80::1%en0"))
+        #expect(LocalNetworkContext.isLoopbackAddress("::ffff:127.0.0.1"))
+
+        #expect(AITrafficAnalyzer.cloudProvider(forHost: "api.openai.com.evil.com") == nil)
+        #expect(AITrafficAnalyzer.cloudProvider(forHost: "evilollama.com") == nil)
+        #expect(AITrafficAnalyzer.cloudProvider(forHost: "api.openai.com") == .openAI)
+        #expect(AITrafficAnalyzer.cloudProvider(forHost: "registry.ollama.ai.") == .ollama)
+        #expect(!AITrafficAnalyzer.isOfficialModelRegistry("evilollama.com"))
+
+        let context = LocalNetworkContext(localAddresses: ["192.168.1.24"], gatewayAddresses: ["192.168.1.1"])
+        let pkt = PacketSummary(
+            number: 1, timeRelative: 1.0,
+            source: "192.168.1.24", destination: "198.51.100.42",
+            resolvedSource: "Your Mac", resolvedDestination: "fd-exfil.attacker.com",
+            protocolName: "TLSv1.3", length: 200, info: "Client Hello",
+            sourcePort: 50000, destinationPort: 443, tlsSNI: "fd-exfil.attacker.com",
+            severity: .normal, category: .web, humanSummary: "TLS", processName: "ollama"
+        )
+        let story = ActivityStory(
+            id: "tcp:0", title: "Your Mac → fd-exfil.attacker.com", subtitle: "ollama · HTTPS",
+            protocolBadge: "HTTPS", packetNumbers: [1], totalBytes: 200,
+            startTime: 1.0, endTime: 1.0, health: .normal, healthSummary: "Healthy",
+            plainEnglishNarrative: "Outbound", isEncrypted: true, isPlaintextRisk: false,
+            explainTopicKey: "HTTPS", displayFilter: "tcp.stream eq 0", processName: "ollama"
+        )
+        let report = AITrafficAnalyzer.analyze(packets: [pkt], stories: [story], localContext: context)
+        #expect(report.unexpectedLocalEgressCount == 1)
+    }
+
+    @Test("Alerts redact URI secrets, ignore local hosts in trustedHosts, and anonymize compressed IPv6")
+    func testAlertSecretRedactionTrustGuardAndIPv6Anonymization() {
+        var detector = SuspiciousActivityDetector()
+        let context = LocalNetworkContext(localAddresses: ["192.168.1.10"], gatewayAddresses: ["192.168.1.1"])
+        let settings = AlertSettings(isEnabled: true, sensitivity: .strict, trustedHosts: ["192.168.1.10", "Your Mac"])
+
+        let pkt = PacketSummary(
+            number: 1, timeRelative: 1.0,
+            source: "192.168.1.10", destination: "203.0.113.20",
+            resolvedSource: "Your Mac", resolvedDestination: "legacy.example.com",
+            protocolName: "HTTP", length: 200, info: "GET /login?token=mysecretvalue",
+            sourcePort: 54000, destinationPort: 80,
+            httpMethod: "GET", httpHost: "legacy.example.com", httpURI: "/login?token=mysecretvalue",
+            severity: .caution, category: .web, humanSummary: "Unencrypted web request"
+        )
+        let (alerts, _) = detector.ingest(packets: [pkt], localContext: context, settings: settings)
+        #expect(alerts.count == 1)
+        #expect(!alerts[0].summary.contains("mysecretvalue"))
+        #expect(!alerts[0].details.contains("mysecretvalue"))
+        #expect(alerts[0].summary.contains("token=<redacted>"))
+
+        let anon = ReportExporter.anonymizeAddresses(
+            in: "src=::1 dst=fe80::1 peer=2606:4700:: mapped=::ffff:10.0.0.1 mac=aa:bb:cc:dd:ee:01 time=12:34:56"
+        )
+        #expect(!anon.contains("fe80::1"))
+        #expect(!anon.contains("2606:4700::"))
+        #expect(!anon.contains("::ffff:10.0.0.1"))
+        #expect(anon.contains("2001:db8::1"))
+        #expect(anon.contains("mac=aa:bb:cc:dd:ee:01"))
+        #expect(anon.contains("time=12:34:56"))
+    }
+
+    @Test("AITraceProxyServer blocks DNS rebinding, rejects bad Content-Length, and decodes chunked bodies")
+    func testAITraceProxyHardeningAndChunkedDecoding() {
+        #expect(AITraceProxyServer.isAllowedProxyRequestHeaders([("Host", "127.0.0.1:8899")], boundPort: 8899))
+        #expect(AITraceProxyServer.isAllowedProxyRequestHeaders([("Host", "localhost:8899")], boundPort: 8899))
+        #expect(!AITraceProxyServer.isAllowedProxyRequestHeaders([("Host", "evil.example.com:8899")], boundPort: 8899))
+        #expect(!AITraceProxyServer.isAllowedProxyRequestHeaders([("Host", "127.0.0.1:8899"), ("Host", "evil.com")], boundPort: 8899))
+        #expect(!AITraceProxyServer.isAllowedProxyRequestHeaders([("Host", "127.0.0.1:8899"), ("Origin", "https://evil.com")], boundPort: 8899))
+        #expect(!AITraceProxyServer.isAllowedProxyRequestHeaders([("Host", "127.0.0.1:8899"), ("Sec-Fetch-Site", "cross-site")], boundPort: 8899))
+
+        let overflow = AITraceProxyServer.parseContentLength(
+            fromHeaderText: "POST /ollama/api/chat HTTP/1.1\r\nContent-Length: 9223372036854775807",
+            headerEndOffset: 100,
+            maxTotalBytes: 4096
+        )
+        #expect(overflow == .tooLarge)
+
+        let negative = AITraceProxyServer.parseContentLength(
+            fromHeaderText: "POST /ollama/api/chat HTTP/1.1\r\nContent-Length: -5",
+            headerEndOffset: 100,
+            maxTotalBytes: 4096
+        )
+        #expect(negative == .invalid)
+
+        let smuggling = AITraceProxyServer.parseContentLength(
+            fromHeaderText: "POST /ollama/api/chat HTTP/1.1\r\nTransfer-Encoding: chunked\r\nContent-Length: 10",
+            headerEndOffset: 100,
+            maxTotalBytes: 4096
+        )
+        #expect(smuggling == .invalid)
+
+        let chunkedHeader = AITraceProxyServer.parseContentLength(
+            fromHeaderText: "POST /ollama/api/chat HTTP/1.1\r\nTransfer-Encoding: chunked",
+            headerEndOffset: 100,
+            maxTotalBytes: 4096
+        )
+        #expect(chunkedHeader == .chunked)
+
+        let decoded = AITraceProxyServer.decodeChunkedBody(
+            Data("5\r\nhello\r\n6\r\n world\r\n0\r\n\r\n".utf8),
+            maxBytes: 1024
+        )
+        #expect(decoded == Data("hello world".utf8))
+        #expect(AITraceProxyServer.resolveUpstream(requestTarget: "/gemini/v1\r\nX-Injected: 1") == nil)
+    }
+
+    @Test("HTTPSInspectionHelper shell-quotes curl snippets and WiresharkFilterHelper validates/escapes filters")
+    func testShellQuotingAndFilterEscaping() {
+        let snippet = HTTPSInspectionHelper.curlSnippet(
+            keylogPath: "/tmp/a'b\"$(whoami).log",
+            url: "https://example.com/`id`"
+        )
+        #expect(snippet.contains("SSLKEYLOGFILE='/tmp/a'\\''b\"$(whoami).log'"))
+        #expect(snippet.contains("curl -i 'https://example.com/`id`'"))
+
+        #expect(WiresharkFilterHelper.hostFilter("foo:bar", direction: .addr) == nil)
+        #expect(WiresharkFilterHelper.hostFilter("2001:db8::1", direction: .addr) == "ipv6.addr == 2001:db8::1")
+        #expect(WiresharkFilterHelper.escapeFilterString("a\"b\\c\nd") == "a\\\"b\\\\c d")
     }
 }

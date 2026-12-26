@@ -47,13 +47,55 @@ public struct SharkdCompletionField: Sendable, Hashable {
     public let name: String
 }
 
+private final class SharkdManagedProcess: @unchecked Sendable {
+    private let lock = NSLock()
+    private var process: Process?
+
+    deinit {
+        terminateAndClear()
+    }
+
+    func set(_ proc: Process) {
+        lock.lock()
+        let previous = process
+        process = proc
+        lock.unlock()
+        if let previous, previous.isRunning {
+            previous.terminate()
+        }
+    }
+
+    func isRunning() -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return process?.isRunning == true
+    }
+
+    func exitStatusIfStopped() -> Int32? {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let process, !process.isRunning else { return nil }
+        return process.terminationStatus
+    }
+
+    func terminateAndClear() {
+        lock.lock()
+        let proc = process
+        process = nil
+        lock.unlock()
+        if let proc, proc.isRunning {
+            proc.terminate()
+        }
+    }
+}
+
 /// Async JSON-RPC 2.0 client wrapping `sharkd -` over stdio pipes.
 public actor SharkdClient {
     private let binaryURL: URL
-    private var process: Process?
+    private let managedProcess = SharkdManagedProcess()
+    private let ioQueue = DispatchQueue(label: "dev.wirefish.sharkd.io", qos: .userInitiated, attributes: .concurrent)
     private var stdinHandle: FileHandle?
     private var stdoutTask: Task<Void, Never>?
-    private var stderrTask: Task<Void, Never>?
     private var nextRequestId: Int = 1
     private var pending: [Int: CheckedContinuation<[String: Any], Error>] = [:]
 
@@ -61,8 +103,13 @@ public actor SharkdClient {
         self.binaryURL = binaryURL
     }
 
+    /// Synchronously terminates the child `sharkd` process (safe to call during app termination).
+    public nonisolated func terminateImmediately() {
+        managedProcess.terminateAndClear()
+    }
+
     public func start() throws {
-        if let process, process.isRunning {
+        if managedProcess.isRunning() {
             return
         }
 
@@ -79,58 +126,66 @@ public actor SharkdClient {
         proc.standardError = stderrPipe
 
         try proc.run()
-        self.process = proc
+        managedProcess.set(proc)
         self.stdinHandle = stdinPipe.fileHandleForWriting
 
-        // Drain stderr asynchronously so `"Hello in child."` never fills the pipe buffer.
-        stderrTask = Task.detached(priority: .utility) {
-            let handle = stderrPipe.fileHandleForReading
-            while !Task.isCancelled {
-                let chunk = handle.availableData
+        // Drain stderr on a dedicated DispatchQueue so blocking reads never pin Swift's cooperative pool.
+        let errHandle = stderrPipe.fileHandleForReading
+        ioQueue.async {
+            while true {
+                let chunk = errHandle.availableData
                 if chunk.isEmpty { break }
             }
         }
 
-        // Read newline-delimited JSON-RPC responses from stdout immediately without AsyncBytes buffering.
-        stdoutTask = Task.detached(priority: .userInitiated) { [weak self] in
-            let handle = stdoutPipe.fileHandleForReading
-            var buffer = Data()
-            while !Task.isCancelled {
-                let chunk = handle.availableData
-                if chunk.isEmpty {
-                    break
-                }
-                buffer.append(chunk)
-                while let newlineIndex = buffer.firstIndex(of: 0x0A) {
-                    let lineData = buffer[..<newlineIndex]
-                    buffer.removeSubrange(...newlineIndex)
-                    if let line = String(data: lineData, encoding: .utf8), let self {
-                        await self.handleStdoutLine(line)
+        // Read newline-delimited JSON-RPC responses on a dedicated DispatchQueue and bridge via AsyncStream.
+        let outHandle = stdoutPipe.fileHandleForReading
+        let lineStream = AsyncStream<String> { continuation in
+            ioQueue.async {
+                var buffer = Data()
+                while true {
+                    let chunk = outHandle.availableData
+                    if chunk.isEmpty {
+                        break
+                    }
+                    buffer.append(chunk)
+                    while let newlineIndex = buffer.firstIndex(of: 0x0A) {
+                        let lineData = buffer[..<newlineIndex]
+                        buffer.removeSubrange(...newlineIndex)
+                        if let line = String(data: lineData, encoding: .utf8) {
+                            continuation.yield(line)
+                        }
                     }
                 }
+                if !buffer.isEmpty, let line = String(data: buffer, encoding: .utf8) {
+                    continuation.yield(line)
+                }
+                continuation.finish()
             }
-            if !buffer.isEmpty, let line = String(data: buffer, encoding: .utf8), let self {
-                await self.handleStdoutLine(line)
+        }
+
+        stdoutTask?.cancel()
+        stdoutTask = Task { [weak self] in
+            for await line in lineStream {
+                if Task.isCancelled { break }
+                await self?.handleStdoutLine(line)
             }
-            await self?.handleStreamEnded()
+            if !Task.isCancelled {
+                await self?.handleStreamEnded()
+            }
         }
     }
 
     public func stop() {
         stdoutTask?.cancel()
-        stderrTask?.cancel()
         stdoutTask = nil
-        stderrTask = nil
 
         if let stdinHandle {
             try? stdinHandle.close()
             self.stdinHandle = nil
         }
 
-        if let process, process.isRunning {
-            process.terminate()
-        }
-        process = nil
+        managedProcess.terminateAndClear()
 
         let error = SharkdError.notRunning
         let continuations = pending.values
@@ -141,7 +196,7 @@ public actor SharkdClient {
     }
 
     public func load(fileURL: URL) async throws {
-        if process == nil || process?.isRunning == false {
+        if !managedProcess.isRunning() {
             try start()
         }
         _ = try await call(method: "load", params: ["file": fileURL.path])
@@ -334,7 +389,7 @@ public actor SharkdClient {
     }
 
     private func callRaw(method: String, params: [String: Any]? = nil) async throws -> [String: Any] {
-        if process == nil || process?.isRunning == false {
+        if !managedProcess.isRunning() {
             try start()
         }
         guard let stdinHandle else {
@@ -357,14 +412,31 @@ public actor SharkdClient {
         var lineData = jsonData
         lineData.append(0x0A) // newline
 
-        return try await withCheckedThrowingContinuation { continuation in
-            pending[requestId] = continuation
-            do {
-                try stdinHandle.write(contentsOf: lineData)
-            } catch {
-                pending.removeValue(forKey: requestId)
-                continuation.resume(throwing: error)
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                if Task.isCancelled {
+                    continuation.resume(throwing: CancellationError())
+                    return
+                }
+                pending[requestId] = continuation
+                do {
+                    try stdinHandle.write(contentsOf: lineData)
+                } catch {
+                    if let removed = pending.removeValue(forKey: requestId) {
+                        removed.resume(throwing: error)
+                    }
+                }
             }
+        } onCancel: {
+            Task {
+                await self.cancelPendingRequest(id: requestId)
+            }
+        }
+    }
+
+    private func cancelPendingRequest(id: Int) {
+        if let continuation = pending.removeValue(forKey: id) {
+            continuation.resume(throwing: CancellationError())
         }
     }
 
@@ -389,13 +461,13 @@ public actor SharkdClient {
     }
 
     private func handleStreamEnded() {
-        let status = process?.terminationStatus ?? -1
+        let status = managedProcess.exitStatusIfStopped() ?? -1
+        managedProcess.terminateAndClear()
         let continuations = pending.values
         pending.removeAll()
         for continuation in continuations {
             continuation.resume(throwing: SharkdError.processExited(status))
         }
-        process = nil
         stdinHandle = nil
     }
 

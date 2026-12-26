@@ -32,6 +32,8 @@ final class AppState {
     let notificationService = NotificationService()
     private var sharkd: SharkdClient?
     private var sharkdLoadedFileURL: URL?
+    private var didBootstrap = false
+    private var terminationObserver: NSObjectProtocol?
     private static let alertSettingsDefaultsKey = "wirefish.alertSettings"
     private static let aiSettingsDefaultsKey = "wirefish.aiSettings"
     private static let httpsConfigDefaultsKey = "wirefish.httpsConfig"
@@ -188,16 +190,16 @@ final class AppState {
     }
 
     var appSummaries: [AppActivitySummary] {
+        let matchingPresetNumbers = Set(packets.lazy.filter { activePreset.matches($0) }.map(\.number))
+        let q = searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let baseStories = stories.filter { story in
             if let allowed = proFilteredPacketNumbers,
                !story.packetNumbers.contains(where: { allowed.contains($0) }) {
                 return false
             }
-            let matchingPreset = packets.contains { pkt in
-                story.packetNumbers.contains(pkt.number) && activePreset.matches(pkt)
+            guard story.packetNumbers.contains(where: { matchingPresetNumbers.contains($0) }) else {
+                return false
             }
-            guard matchingPreset else { return false }
-            let q = searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
             if q.isEmpty { return true }
             return story.title.lowercased().contains(q)
                 || story.plainEnglishNarrative.lowercased().contains(q)
@@ -247,6 +249,8 @@ final class AppState {
     // MARK: - Lifecycle
 
     func bootstrap() {
+        guard !didBootstrap else { return }
+        didBootstrap = true
         loadAlertSettings()
         loadAISettings()
         loadTier3Settings()
@@ -254,7 +258,38 @@ final class AppState {
             guard let self, let alert = self.alerts.first(where: { $0.id == alertID }) else { return }
             self.inspectAlert(alert)
         }
+        terminationObserver = NotificationCenter.default.addObserver(
+            forName: NSApplication.willTerminateNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.shutdown()
+            }
+        }
         refreshEnvironment()
+    }
+
+    func shutdown() {
+        liveTask?.cancel()
+        liveTask = nil
+        processPollTask?.cancel()
+        processPollTask = nil
+        detailTask?.cancel()
+        detailTask = nil
+        filterDebounceTask?.cancel()
+        filterDebounceTask = nil
+        completionDebounceTask?.cancel()
+        completionDebounceTask = nil
+        toastDismissTask?.cancel()
+        toastDismissTask = nil
+        aiProxyTask?.cancel()
+        aiProxyTask = nil
+
+        captureManager.terminateImmediately()
+        sharkd?.terminateImmediately()
+        let proxy = aiProxyServer
+        Task { await proxy.stop() }
     }
 
     func refreshEnvironment() {
@@ -988,6 +1023,9 @@ final class AppState {
                 if playbook == .localDevices {
                     activePlaybook = nil
                     viewMode = .devices
+                } else if playbook == .aiAndMCP {
+                    activePlaybook = nil
+                    viewMode = .aiTrace
                 } else {
                     activePlaybook = playbook
                     viewMode = .stories
@@ -1158,7 +1196,28 @@ final class AppState {
             alerts.removeAll { $0.processName == proc }
             statusMessage = "Trusted app: \(proc)"
         } else {
-            let target = alert.destination.isEmpty ? alert.source : alert.destination
+            func isLocalOrGatewayLabel(_ value: String) -> Bool {
+                let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+                if trimmed.isEmpty || trimmed == "Your Mac" || trimmed.hasPrefix("Your Router") {
+                    return true
+                }
+                let norm = LocalNetworkContext.normalize(trimmed)
+                return localNetworkContext.isLocalAddress(norm) || localNetworkContext.isGatewayAddress(norm)
+            }
+
+            let target: String?
+            if !isLocalOrGatewayLabel(alert.destination) {
+                target = alert.destination
+            } else if !isLocalOrGatewayLabel(alert.source) {
+                target = alert.source
+            } else {
+                target = nil
+            }
+
+            guard let target else {
+                statusMessage = "Cannot globally trust your own Mac or router. Ignore this rule or trust the specific app instead."
+                return
+            }
             alertSettings.trustedHosts.insert(target)
             alerts.removeAll { $0.destination == target || $0.source == target }
             statusMessage = "Trusted host: \(target)"
