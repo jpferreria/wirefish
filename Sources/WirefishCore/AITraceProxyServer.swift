@@ -50,14 +50,128 @@ private final class ReceiveGuard: @unchecked Sendable {
     }
 }
 
-private final class ProxyNoRedirectDelegate: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
+private enum ProxyResponseError: Error, LocalizedError, Sendable {
+    case responseTooLarge
+
+    var errorDescription: String? {
+        "Upstream response exceeded proxy size limit."
+    }
+}
+
+/// Shared ephemeral URLSession that reads upstream responses in buffered chunks,
+/// enforces a strict byte cap with immediate task cancellation, and blocks redirects.
+private final class BoundedProxySession: NSObject, URLSessionDataDelegate, @unchecked Sendable {
+    private final class TaskState {
+        let maxBytes: Int
+        let continuation: CheckedContinuation<(Data, URLResponse), Error>
+        var response: URLResponse?
+        var buffer = Data()
+        var finished = false
+
+        init(maxBytes: Int, continuation: CheckedContinuation<(Data, URLResponse), Error>) {
+            self.maxBytes = maxBytes
+            self.continuation = continuation
+        }
+    }
+
+    private let lock = NSLock()
+    private var states: [Int: TaskState] = [:]
+    private lazy var session: URLSession = {
+        let config = URLSessionConfiguration.ephemeral
+        config.urlCache = nil
+        config.httpCookieStorage = nil
+        config.httpShouldSetCookies = false
+        config.timeoutIntervalForRequest = 120
+        return URLSession(configuration: config, delegate: self, delegateQueue: nil)
+    }()
+
+    func load(request: URLRequest, maxBytes: Int) async throws -> (Data, URLResponse) {
+        try await withCheckedThrowingContinuation { cont in
+            let task = session.dataTask(with: request)
+            let state = TaskState(maxBytes: maxBytes, continuation: cont)
+            lock.lock()
+            states[task.taskIdentifier] = state
+            lock.unlock()
+            task.resume()
+        }
+    }
+
     func urlSession(
         _ session: URLSession,
         task: URLSessionTask,
         willPerformHTTPRedirection response: HTTPURLResponse,
-        newRequest request: URLRequest
-    ) async -> URLRequest? {
-        nil
+        newRequest request: URLRequest,
+        completionHandler: @escaping (URLRequest?) -> Void
+    ) {
+        completionHandler(nil)
+    }
+
+    func urlSession(
+        _ session: URLSession,
+        dataTask: URLSessionDataTask,
+        didReceive response: URLResponse,
+        completionHandler: @escaping (URLSession.ResponseDisposition) -> Void
+    ) {
+        lock.lock()
+        guard let state = states[dataTask.taskIdentifier] else {
+            lock.unlock()
+            completionHandler(.cancel)
+            return
+        }
+        if response.expectedContentLength > Int64(state.maxBytes) {
+            states.removeValue(forKey: dataTask.taskIdentifier)
+            state.finished = true
+            lock.unlock()
+            completionHandler(.cancel)
+            state.continuation.resume(throwing: ProxyResponseError.responseTooLarge)
+            return
+        }
+        state.response = response
+        if response.expectedContentLength > 0 {
+            state.buffer.reserveCapacity(Int(min(response.expectedContentLength, Int64(state.maxBytes))))
+        }
+        lock.unlock()
+        completionHandler(.allow)
+    }
+
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+        lock.lock()
+        guard let state = states[dataTask.taskIdentifier], !state.finished else {
+            lock.unlock()
+            dataTask.cancel()
+            return
+        }
+        let (newCount, overflow) = state.buffer.count.addingReportingOverflow(data.count)
+        if overflow || newCount > state.maxBytes {
+            states.removeValue(forKey: dataTask.taskIdentifier)
+            state.finished = true
+            lock.unlock()
+            dataTask.cancel()
+            state.continuation.resume(throwing: ProxyResponseError.responseTooLarge)
+            return
+        }
+        state.buffer.append(data)
+        lock.unlock()
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        lock.lock()
+        guard let state = states.removeValue(forKey: task.taskIdentifier), !state.finished else {
+            lock.unlock()
+            return
+        }
+        state.finished = true
+        let data = state.buffer
+        let response = state.response ?? task.response
+        lock.unlock()
+
+        if let error {
+            state.continuation.resume(throwing: error)
+        } else if let response {
+            state.continuation.resume(returning: (data, response))
+        } else {
+            state.continuation.resume(throwing: URLError(.badServerResponse))
+        }
     }
 }
 
@@ -83,15 +197,7 @@ public actor AITraceProxyServer {
     private static let maxResponseBytes = 8 * 1024 * 1024
     private static let maxActiveConnections = 64
     private static let receiveTimeoutSeconds = 30
-    private static let noRedirectDelegate = ProxyNoRedirectDelegate()
-    private static let proxySession: URLSession = {
-        let config = URLSessionConfiguration.ephemeral
-        config.urlCache = nil
-        config.httpCookieStorage = nil
-        config.httpShouldSetCookies = false
-        config.timeoutIntervalForRequest = 120
-        return URLSession(configuration: config)
-    }()
+    private static let responseLoader = BoundedProxySession()
 
     private var listener: NWListener?
     private var continuation: AsyncStream<AITraceEvent>.Continuation?
@@ -168,10 +274,7 @@ public actor AITraceProxyServer {
             }
         }
 
-        if hostValues.count > 1 {
-            return false
-        }
-        if let host = hostValues.first, !allowedHosts.contains(host) {
+        guard hostValues.count == 1, let host = hostValues.first, allowedHosts.contains(host) else {
             return false
         }
         return true
@@ -417,26 +520,12 @@ public actor AITraceProxyServer {
 
         let reqStart = Date()
         do {
-            let (asyncBytes, response) = try await Self.proxySession.bytes(for: urlRequest, delegate: Self.noRedirectDelegate)
+            let (respData, response) = try await Self.responseLoader.load(
+                request: urlRequest,
+                maxBytes: Self.maxResponseBytes
+            )
             let httpResp = response as? HTTPURLResponse
             let statusCode = httpResp?.statusCode ?? 200
-
-            if response.expectedContentLength > Int64(Self.maxResponseBytes) {
-                await sendSimpleResponse(connection: connection, status: "502 Bad Gateway", body: "Upstream response exceeded proxy size limit.")
-                return
-            }
-
-            var respData = Data()
-            if response.expectedContentLength > 0 {
-                respData.reserveCapacity(Int(min(response.expectedContentLength, Int64(Self.maxResponseBytes))))
-            }
-            for try await byte in asyncBytes {
-                if respData.count >= Self.maxResponseBytes {
-                    await sendSimpleResponse(connection: connection, status: "502 Bad Gateway", body: "Upstream response exceeded proxy size limit.")
-                    return
-                }
-                respData.append(byte)
-            }
 
             let durationMs = max(0, Int((Date().timeIntervalSince(reqStart) * 1000).rounded()))
 

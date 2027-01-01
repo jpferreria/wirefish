@@ -868,7 +868,7 @@ struct WirefishCoreTests {
         await client.stop()
     }
 
-    @Test("All 4 DemoScenario learning captures are valid and emit expected diagnostic signals")
+    @Test("All 5 DemoScenario learning captures are valid and emit expected diagnostic signals")
     func testAllLearningScenariosGenerateValidPcaps() async throws {
         let binaries = WiresharkToolchain.detect()
         let tsharkURL = try #require(binaries.tsharkURL)
@@ -1521,6 +1521,7 @@ struct WirefishCoreTests {
     func testAITraceProxyHardeningAndChunkedDecoding() {
         #expect(AITraceProxyServer.isAllowedProxyRequestHeaders([("Host", "127.0.0.1:8899")], boundPort: 8899))
         #expect(AITraceProxyServer.isAllowedProxyRequestHeaders([("Host", "localhost:8899")], boundPort: 8899))
+        #expect(!AITraceProxyServer.isAllowedProxyRequestHeaders([], boundPort: 8899))
         #expect(!AITraceProxyServer.isAllowedProxyRequestHeaders([("Host", "evil.example.com:8899")], boundPort: 8899))
         #expect(!AITraceProxyServer.isAllowedProxyRequestHeaders([("Host", "127.0.0.1:8899"), ("Host", "evil.com")], boundPort: 8899))
         #expect(!AITraceProxyServer.isAllowedProxyRequestHeaders([("Host", "127.0.0.1:8899"), ("Origin", "https://evil.com")], boundPort: 8899))

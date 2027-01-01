@@ -227,9 +227,10 @@ public enum AIPayloadParser {
         let base = String(uri[..<qIndex])
         let query = String(uri[uri.index(after: qIndex)...])
         let sensitiveKeys: Set<String> = [
-            "key", "api_key", "apikey", "token", "access_token", "auth", "secret", "password",
+            "key", "api_key", "apikey", "token", "access_token", "refresh_token", "auth", "secret", "password",
+            "passwd", "pass", "pwd", "user", "username", "email", "code", "sid",
             "access_key", "client_secret", "session", "session_id", "jwt", "bearer",
-            "pass", "pwd", "credential", "sig", "signature", "x-api-key", "x-goog-api-key"
+            "credential", "sig", "signature", "x-api-key", "x-goog-api-key"
         ]
         let pairs = query.split(separator: "&", omittingEmptySubsequences: false).map { pair -> String in
             let parts = pair.split(separator: "=", maxSplits: 1, omittingEmptySubsequences: false)

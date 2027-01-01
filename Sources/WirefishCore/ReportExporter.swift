@@ -122,7 +122,8 @@ public enum ReportExporter {
         var reportRedactions: [String] = []
         let sizeText = ByteCountFormatter.string(fromByteCount: Int64(story.totalBytes), countStyle: .file)
         var lines: [String] = []
-        lines.append("# Wirefish Incident Report: \(story.title)")
+        let safeTitle = AIRedactionBuilder.redactSensitiveText(story.title, redactions: &reportRedactions)
+        lines.append("# Wirefish Incident Report: \(safeTitle)")
         lines.append("")
         lines.append("- **Health:** \(story.healthSummary) (\(story.health.badgeLabel))")
         if let proc = story.processName, !proc.isEmpty {
@@ -152,7 +153,7 @@ public enum ReportExporter {
         lines.append(AIRedactionBuilder.redactSensitiveText(story.plainEnglishNarrative, redactions: &reportRedactions))
         lines.append("")
         lines.append("## Diagnosis")
-        lines.append(explanation.contextualDetails)
+        lines.append(AIRedactionBuilder.redactSensitiveText(explanation.contextualDetails, redactions: &reportRedactions))
         lines.append("")
         if !storyPackets.isEmpty {
             lines.append("## Packet Timeline (first \(min(25, storyPackets.count)) of \(storyPackets.count))")
@@ -191,14 +192,26 @@ public enum ReportExporter {
     }
 
     public static func anonymizeAddresses(in text: String) -> String {
+        var anonymizer = IPAnonymizer()
+        return anonymizer.anonymize(text)
+    }
+}
+
+/// Deterministic, stateful IPv4/IPv6 anonymizer using RFC 5737 / RFC 3849 documentation blocks
+/// with `Darwin.inet_pton` validation and sentence-punctuation-safe lookaheads.
+public struct IPAnonymizer: Sendable {
+    private var ipv4Map: [String: String] = [:]
+    private var ipv6Map: [String: String] = [:]
+    private var nextV4 = 1
+    private var nextV6 = 1
+
+    public init() {}
+
+    public mutating func anonymize(_ text: String) -> String {
         var output = text
-        var ipv4Map: [String: String] = [:]
-        var ipv6Map: [String: String] = [:]
-        var nextV4 = 1
-        var nextV6 = 1
 
         // 1. Replace IPv6 addresses first (handles compressed forms like ::1, fe80::, ::ffff:10.0.0.1)
-        // in forward order of appearance so numbering is deterministic from start to end.
+        // in forward order of appearance so numbering is deterministic across strings.
         if let regex = try? NSRegularExpression(pattern: #"(?i)(?<![0-9a-f:])(?:[0-9a-f]{0,4}:){2,7}(?:[0-9a-f]{0,4}|(?:\d{1,3}\.){3}\d{1,3})(?![0-9a-f:]|\.\d)"#) {
             let matches = regex.matches(in: output, range: NSRange(output.startIndex..., in: output))
             var replacements: [(Range<String.Index>, String)] = []

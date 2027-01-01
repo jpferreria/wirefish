@@ -3,7 +3,7 @@ set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 APP_NAME="Wirefish"
-VERSION="0.6.1"
+VERSION="0.6.2"
 REBUILD=false
 
 for arg in "$@"; do

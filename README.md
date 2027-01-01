@@ -10,7 +10,7 @@
 
 ## Download
 
-- **[Download Wirefish v0.6.1 (.dmg)](https://github.com/jpferreria/wirefish/releases/download/v0.6.1/Wirefish-0.6.1.dmg)**
+- **[Download Wirefish v0.6.2 (.dmg)](https://github.com/jpferreria/wirefish/releases/download/v0.6.2/Wirefish-0.6.2.dmg)**
 - [View all GitHub Releases](https://github.com/jpferreria/wirefish/releases)
 
 Open the `.dmg` and drag **Wirefish** into **Applications**. Requires macOS 14+ and local Wireshark CLI tools (`brew install wireshark`).
@@ -65,7 +65,7 @@ chmod +x scripts/build-app.sh
 ./scripts/build-app.sh
 open dist/Wirefish.app
 
-# Package a distributable .dmg in dist/Wirefish-0.6.1.dmg
+# Package a distributable .dmg in dist/Wirefish-0.6.2.dmg
 chmod +x scripts/build-dmg.sh
 ./scripts/build-dmg.sh
 ```

@@ -93,8 +93,36 @@ public enum HTTPSInspectionHelper {
             throw symlinkError(path: url.path)
         }
         if fm.fileExists(atPath: url.path) {
-            try Data("# Wirefish SSLKEYLOGFILE — cleared\n".utf8).write(to: url, options: .atomic)
+            let handle = try FileHandle(forWritingTo: url)
+            defer { try? handle.close() }
+            try handle.truncate(atOffset: 0)
+            try handle.write(contentsOf: Data("# Wirefish SSLKEYLOGFILE — cleared\n".utf8))
+            try? handle.synchronize()
             try? fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+        }
+    }
+
+    /// Removes stale temporary `WirefishBrowser-*` isolated profiles (never following symlinks).
+    public static func cleanupStaleBrowserProfiles(
+        olderThanSeconds: TimeInterval = 3600,
+        in baseDir: URL = FileManager.default.temporaryDirectory
+    ) {
+        let fm = FileManager.default
+        guard let entries = try? fm.contentsOfDirectory(
+            at: baseDir,
+            includingPropertiesForKeys: [.contentModificationDateKey],
+            options: [.skipsHiddenFiles]
+        ) else {
+            return
+        }
+        let cutoff = Date().addingTimeInterval(-max(0, olderThanSeconds))
+        for entry in entries {
+            guard entry.lastPathComponent.hasPrefix("WirefishBrowser-") else { continue }
+            guard !isSymlink(atPath: entry.path) else { continue }
+            if let modDate = (try? entry.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate,
+               modDate <= cutoff {
+                try? fm.removeItem(at: entry)
+            }
         }
     }
 
@@ -131,6 +159,7 @@ public enum HTTPSInspectionHelper {
     }
 
     public static func launchBrowser(_ browser: InstalledBrowser, keylogPath: String) throws {
+        cleanupStaleBrowserProfiles()
         try ensureKeylogFileExists(at: keylogPath)
         let process = Process()
         process.executableURL = URL(fileURLWithPath: browser.executablePath)

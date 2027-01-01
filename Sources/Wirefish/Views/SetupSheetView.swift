@@ -108,7 +108,7 @@ struct SetupSheetView: View {
                         .disabled(state.isEnablingCapturePermission)
 
                         if !state.binaries.hasChmodBPFInstalled {
-                            Text("Session access (current user only). Install `wireshark-chmodbpf` below for persistence.")
+                            Text("Session access (your user account, mode 0600). Install `wireshark-chmodbpf` below for persistence.")
                                 .font(.caption2)
                                 .foregroundStyle(.secondary)
                         }
@@ -146,9 +146,10 @@ struct SetupSheetView: View {
 
             HStack {
                 Button("Re-check Now") {
-                    state.refreshEnvironment()
+                    Task { await state.refreshEnvironmentAsync() }
                 }
                 .buttonStyle(.bordered)
+                .disabled(state.isRefreshingEnvironment)
 
                 Spacer()
 

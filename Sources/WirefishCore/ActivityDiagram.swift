@@ -287,65 +287,6 @@ public struct DiagramDocument: Sendable, Hashable {
     }
 }
 
-// MARK: - Consistent IP Anonymizer
-
-private struct IPAnonymizer {
-    private var ipv4Map: [String: String] = [:]
-    private var ipv6Map: [String: String] = [:]
-    private var nextV4 = 1
-    private var nextV6 = 1
-
-    mutating func anonymize(_ text: String) -> String {
-        var output = text
-
-        if let regex = try? NSRegularExpression(pattern: #"\b(?:\d{1,3}\.){3}\d{1,3}\b"#) {
-            let matches = regex.matches(in: output, range: NSRange(output.startIndex..., in: output))
-            for match in matches.reversed() {
-                guard let range = Range(match.range, in: output) else { continue }
-                let ip = String(output[range])
-                if ip.hasPrefix("192.0.2.") { continue }
-                let replacement: String
-                if let existing = ipv4Map[ip] {
-                    replacement = existing
-                } else {
-                    let created = "192.0.2.\(min(254, nextV4))"
-                    nextV4 += 1
-                    ipv4Map[ip] = created
-                    replacement = created
-                }
-                output.replaceSubrange(range, with: replacement)
-            }
-        }
-
-        if let regex = try? NSRegularExpression(pattern: #"(?i)\b(?:[0-9a-f]{0,4}:){2,7}[0-9a-f]{0,4}\b"#) {
-            let matches = regex.matches(in: output, range: NSRange(output.startIndex..., in: output))
-            for match in matches.reversed() {
-                guard let range = Range(match.range, in: output) else { continue }
-                let ip = String(output[range])
-                let lower = ip.lowercased()
-                if lower.hasPrefix("2001:db8::") || ip == "::" || !ip.contains(":") { continue }
-                let colons = ip.filter { $0 == ":" }.count
-                let segments = ip.split(separator: ":")
-                if colons == 5 && segments.count == 6 && segments.allSatisfy({ $0.count == 2 }) {
-                    continue
-                }
-                let replacement: String
-                if let existing = ipv6Map[lower] {
-                    replacement = existing
-                } else {
-                    let created = "2001:db8::\(nextV6)"
-                    nextV6 += 1
-                    ipv6Map[lower] = created
-                    replacement = created
-                }
-                output.replaceSubrange(range, with: replacement)
-            }
-        }
-
-        return output
-    }
-}
-
 // MARK: - Diagram Builder
 
 public enum ActivityDiagramBuilder {
@@ -1328,13 +1269,17 @@ public enum ActivityDiagramBuilder {
 
     private static func applyConsistentAnonymization(to doc: DiagramDocument) -> DiagramDocument {
         var anon = IPAnonymizer()
-        let newTitle = anon.anonymize(doc.title)
-        let newSubtitle = anon.anonymize(doc.subtitle)
+        var redactions: [String] = []
+        func scrub(_ value: String) -> String {
+            anon.anonymize(AIRedactionBuilder.redactSensitiveText(value, redactions: &redactions))
+        }
+        let newTitle = scrub(doc.title)
+        let newSubtitle = scrub(doc.subtitle)
         let newParticipants = doc.participants.map { p in
             DiagramParticipant(
                 id: p.id,
-                label: anon.anonymize(p.label),
-                subtitle: p.subtitle.map { anon.anonymize($0) },
+                label: scrub(p.label),
+                subtitle: p.subtitle.map { scrub($0) },
                 role: p.role
             )
         }
@@ -1343,8 +1288,8 @@ public enum ActivityDiagramBuilder {
                 id: s.id,
                 fromID: s.fromID,
                 toID: s.toID,
-                label: anon.anonymize(s.label),
-                detail: s.detail.map { anon.anonymize($0) },
+                label: scrub(s.label),
+                detail: s.detail.map { scrub($0) },
                 relativeTimeMs: s.relativeTimeMs,
                 packetNumbers: s.packetNumbers,
                 byteCount: s.byteCount,
@@ -1352,15 +1297,15 @@ public enum ActivityDiagramBuilder {
                 isDashed: s.isDashed,
                 isEncrypted: s.isEncrypted,
                 isPlaintextRisk: s.isPlaintextRisk,
-                bookmarkNote: s.bookmarkNote.map { anon.anonymize($0) },
+                bookmarkNote: s.bookmarkNote.map { scrub($0) },
                 collapsedCount: s.collapsedCount
             )
         }
         let newNodes = doc.nodes.map { n in
             DiagramNode(
                 id: n.id,
-                label: anon.anonymize(n.label),
-                subtitle: n.subtitle.map { anon.anonymize($0) },
+                label: scrub(n.label),
+                subtitle: n.subtitle.map { scrub($0) },
                 role: n.role,
                 column: n.column,
                 packetCount: n.packetCount,
@@ -1435,19 +1380,8 @@ public enum ActivityDiagramBuilder {
         let norm = LocalNetworkContext.normalize(value)
         if norm.isEmpty { return false }
         if localContext.isLocalAddress(norm) || localContext.isGatewayAddress(norm) { return true }
-        if norm.hasPrefix("10.") || norm.hasPrefix("192.168.") || norm.hasPrefix("169.254.") { return true }
-        if norm.hasPrefix("172.") {
-            let parts = norm.split(separator: ".")
-            if parts.count >= 2, let second = Int(parts[1]), (16...31).contains(second) {
-                return true
-            }
-        }
-        if norm.hasPrefix("fe80:") || norm.hasPrefix("fc") || norm.hasPrefix("fd") || norm.hasPrefix("224.") || norm.hasPrefix("ff02:") {
-            return true
-        }
-        if norm == "broadcast" || norm.hasSuffix(".local") {
-            return true
-        }
+        if LocalNetworkContext.isPrivateOrLocalAddress(norm) { return true }
+        if norm == "broadcast" || norm.hasSuffix(".local") { return true }
         return false
     }
 
@@ -1498,7 +1432,12 @@ public enum ActivityDiagramBuilder {
                 ports = ""
             }
             if let method = pkt.httpMethod {
-                return truncate("HTTP \(method) \(pkt.httpURI ?? "/")", maxLength: 48)
+                var redactions: [String] = []
+                let safeURI = AIRedactionBuilder.redactSensitiveText(
+                    AIPayloadParser.redactQuerySecrets(in: pkt.httpURI ?? "/"),
+                    redactions: &redactions
+                )
+                return truncate("HTTP \(method) \(safeURI)", maxLength: 48)
             }
             if let status = pkt.httpStatusCode {
                 return "HTTP \(status)"
@@ -1520,7 +1459,9 @@ public enum ActivityDiagramBuilder {
                 let flagText = compactFlags.isEmpty ? "" : " [\(compactFlags)]"
                 return truncate("\(pkt.protocolName) \(ports)\(flagText)", maxLength: 48)
             }
-            return truncate("\(pkt.protocolName) \(pkt.info)", maxLength: 48)
+            var redactions: [String] = []
+            let safeInfo = AIRedactionBuilder.redactSensitiveText(pkt.info, redactions: &redactions)
+            return truncate("\(pkt.protocolName) \(safeInfo)", maxLength: 48)
         }
 
         // Plain English labels
@@ -1544,8 +1485,12 @@ public enum ActivityDiagramBuilder {
             return truncate("DNS Lookup: \(q)", maxLength: 48)
         }
         if let method = pkt.httpMethod {
-            let uri = pkt.httpURI ?? "/"
-            return truncate("HTTP \(method) \(uri)", maxLength: 48)
+            var redactions: [String] = []
+            let safeURI = AIRedactionBuilder.redactSensitiveText(
+                AIPayloadParser.redactQuerySecrets(in: pkt.httpURI ?? "/"),
+                redactions: &redactions
+            )
+            return truncate("HTTP \(method) \(safeURI)", maxLength: 48)
         }
         if let status = pkt.httpStatusCode {
             if status >= 500 { return "HTTP \(status) Server Error" }
@@ -1574,7 +1519,9 @@ public enum ActivityDiagramBuilder {
         if proto == "ARP" {
             return pkt.info.lowercased().contains("who has") ? "ARP Ask (Who has IP?)" : "ARP Reply"
         }
-        return truncate(pkt.humanSummary, maxLength: 48)
+        var redactions: [String] = []
+        let safeSummary = AIRedactionBuilder.redactSensitiveText(pkt.humanSummary, redactions: &redactions)
+        return truncate(safeSummary, maxLength: 48)
     }
 
     private static func stepDetail(for pkt: PacketSummary, style: DiagramLabelStyle) -> String? {

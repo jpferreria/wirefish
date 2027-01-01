@@ -104,12 +104,13 @@ public enum ProcessAttribution {
                                 bundlePath: bundlePath,
                                 commandLine: psEntry?.args
                             )
+                            let safeCommandLine = psEntry.map { scrubCommandLine($0.args) }
                             let created = ProcessInfoRecord(
                                 pid: currentPID,
                                 name: displayName,
                                 executablePath: execPath,
                                 appBundlePath: bundlePath,
-                                commandLine: psEntry?.args,
+                                commandLine: safeCommandLine,
                                 parentProcessName: parentName
                             )
                             if currentPID > 0 {
@@ -123,6 +124,54 @@ public enum ProcessAttribution {
             }
         }
         return result
+    }
+
+    /// Scrubs secret-bearing CLI flags, env assignments, and token patterns before storing a command line.
+    public static func scrubCommandLine(_ raw: String) -> String {
+        let secretFlags: Set<String> = [
+            "--api-key", "--apikey", "--token", "--access-token", "--auth-token",
+            "--password", "--passwd", "--pass", "--secret", "--client-secret",
+            "--auth", "--key", "-p"
+        ]
+        let secretEnvFragments = ["KEY", "TOKEN", "SECRET", "PASSWORD", "PASSWD", "AUTH", "CREDENTIAL"]
+
+        let rawTokens = raw.split(whereSeparator: { $0.isWhitespace }).map(String.init)
+        var scrubbedTokens: [String] = []
+        scrubbedTokens.reserveCapacity(rawTokens.count)
+
+        var redactNextValue = false
+        for token in rawTokens {
+            if redactNextValue {
+                scrubbedTokens.append("<redacted>")
+                redactNextValue = false
+                continue
+            }
+            let lower = token.lowercased()
+            if secretFlags.contains(lower) {
+                scrubbedTokens.append(token)
+                redactNextValue = true
+                continue
+            }
+            if let eq = token.firstIndex(of: "=") {
+                let lhs = String(token[..<eq])
+                let lhsLower = lhs.lowercased()
+                let lhsUpper = lhs.uppercased()
+                if secretFlags.contains(lhsLower)
+                    || secretEnvFragments.contains(where: { lhsUpper.contains($0) }) {
+                    scrubbedTokens.append("\(lhs)=<redacted>")
+                    continue
+                }
+            }
+            scrubbedTokens.append(token)
+        }
+
+        var redactions: [String] = []
+        let joined = AIRedactionBuilder.redactSensitiveText(scrubbedTokens.joined(separator: " "), redactions: &redactions)
+        if joined.count > 256 {
+            let idx = joined.index(joined.startIndex, offsetBy: 256)
+            return String(joined[..<idx])
+        }
+        return joined
     }
 
     static func friendlyDisplayName(
